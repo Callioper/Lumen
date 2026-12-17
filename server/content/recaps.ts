@@ -22,7 +22,7 @@ const CACHE_MS = 5 * 60_000;
 // The articles titled as over, since `since`, newest first.
 export function recapCandidates(db: DB, since: number): Recap[] {
   const rows = db.prepare(`SELECT e.id, e.title, e.published, e.link, e.thumbnail, f.id AS feed_id, f.title AS feed
-    FROM entry e JOIN feed f ON f.id = e.feed_id
+    FROM entry e INDEXED BY entry_pub_title JOIN feed f ON f.id = e.feed_id
     WHERE e.published > ? AND f.view = 'article' AND (${OVER_WORDS.map(() => 'e.title LIKE ?').join(' OR ')})
     ORDER BY e.published DESC`).all(since, ...OVER_WORDS.map((w) => `%${w}%`)) as
     { id: number; title: string; published: number; link: string | null; thumbnail: string | null; feed_id: number; feed: string }[];

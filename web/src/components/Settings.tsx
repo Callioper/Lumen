@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'preact/hooks';
 import { app, settingsOpen, editFeedId, refreshState, notify, reloadList, prefs, setPrefs, catOpen, toggleCat, type TrView } from '../store.ts';
-import { api, type Feed, type View, type Layout, type EmbedStatus, type DiscoverCandidate } from '../api.ts';
+import { api, type Feed, type View, type Layout, type EmbedStatus, type DiscoverCandidate, type StaleFeed } from '../api.ts';
 import { LAYOUTS } from '../layout.ts';
 import { Icon, FeedIcon } from './Icon.tsx';
 import { ProfileTab } from './Profile.tsx';
 import { AboutTab } from './About.tsx';
+import { FieldSection, fieldNote } from './SettingsField.tsx';
 import { ago, cx } from '../util.ts';
 import { PALETTES, paletteOf, type Palette } from '../themes.ts';
 
@@ -71,6 +72,11 @@ function FeedEditor({ f, onClose }: { f: Feed; onClose: () => void }) {
         <Toggle on={!!f.paused} label="暂停" onChange={(v) => patch({ paused: +v })} />
         <Toggle on={!!f.noisy} label="噪声源（只留 90 天）" onChange={(v) => patch({ noisy: +v })} />
         <Toggle on={!!f.quiet} label="到达即已读（照常抓取，不计未读）" onChange={(v) => patch({ quiet: +v })} />
+        <Toggle on={!!f.field_filter} label="按领域筛（不在你领域的折叠；规则在 抓取 › 关注领域）" onChange={(v) => void act(async () => {
+          const r = await api.updateFeed(f.id, { field_filter: +v }) as { field?: { folded: number; unfolded: number } };
+          notify(`${v ? '已打开按领域筛' : '已关闭按领域筛'}${fieldNote(r.field)}`);
+          void reloadList();
+        })} />
       </div>
       <p class="feed-status">
         {f.error_count > 0 ? <span class="bad">连续失败 {f.error_count} 次：{f.last_error}</span> : <span class="good">正常</span>}
@@ -96,13 +102,28 @@ function FeedEditor({ f, onClose }: { f: Feed; onClose: () => void }) {
   );
 }
 
+const staleText = (s: StaleFeed): string => (s.quietDays === null ? '从未有文章' : `${s.quietDays} 天没更新`);
+const staleTitle = (s: StaleFeed): string =>
+  `抓取正常，源那头没有新文章${s.usualGap ? `；平时约每 ${Math.max(1, Math.round(s.usualGap))} 天一更` : ''}`;
+
+function FeedState({ f, stale }: { f: Feed; stale?: StaleFeed }) {
+  if (f.paused) return <span class="ft-state muted">暂停</span>;
+  if (f.error_count) return <span class="ft-state bad" title={f.last_error ?? ''}>✕ {f.last_error?.slice(0, 24) ?? ''}</span>;
+  if (stale) return <span class="ft-state stale" title={staleTitle(stale)}>{staleText(stale)}</span>;
+  return <span class="ft-state good">{f.last_ok_at ? ago(f.last_ok_at) : '待抓取'}</span>;
+}
+
 function FeedsTab() {
   const a = app.value!;
-  const [filter, setFilter] = useState<'all' | 'error' | 'paused'>('all');
+  const [filter, setFilter] = useState<'all' | 'error' | 'stale' | 'paused'>('all');
+  const [stale, setStale] = useState<Map<number, StaleFeed> | null>(null);
+  useEffect(() => {
+    api.staleFeeds().then((r) => setStale(new Map(r.feeds.map((f) => [f.id, f])))).catch(() => setStale(new Map()));
+  }, []);
   const [q, setQ] = useState('');
   const editing = editFeedId.value;
   const list = a.feeds.filter((f) =>
-    (filter === 'all' || (filter === 'error' ? f.error_count > 0 : !!f.paused)) &&
+    (filter === 'all' || (filter === 'error' ? f.error_count > 0 : filter === 'stale' ? !!stale?.has(f.id) : !!f.paused)) &&
     (!q || f.title.toLowerCase().includes(q.toLowerCase()) || f.url.includes(q)));
   const errors = a.feeds.filter((f) => f.error_count > 0).length;
   const cat = (id: number | null): string => a.categories.find((c) => c.id === id)?.name ?? '未分类';
@@ -113,6 +134,8 @@ function FeedsTab() {
         <div class="seg">
           <button class={cx(filter === 'all' && 'on')} onClick={() => setFilter('all')}>全部 {a.feeds.length}</button>
           <button class={cx(filter === 'error' && 'on')} onClick={() => setFilter('error')}>出错 {errors}</button>
+          <button class={cx(filter === 'stale' && 'on')} onClick={() => setFilter('stale')}
+            title="抓取正常，但按这个源平时的更新节奏，已经很久没有新文章">久未更新 {stale ? stale.size : '…'}</button>
           <button class={cx(filter === 'paused' && 'on')} onClick={() => setFilter('paused')}>已暂停</button>
         </div>
         {filter === 'error' && errors > 0 && (
@@ -121,6 +144,9 @@ function FeedsTab() {
           }, '已重试出错的源')}>全部重试</button>
         )}
       </div>
+      {filter === 'stale' && (
+        <p class="feed-status stale-note">抓取都正常，是源那头没有新内容：多半是停更了。公众号可先在微信里看原号；期刊按刊期核对知网是否出了新一期。</p>
+      )}
       <ul class="feed-table">
         {list.map((f) => (
           <li key={f.id} class={cx(editing === f.id && 'open')}>
@@ -131,9 +157,7 @@ function FeedsTab() {
                 <span class="ft-cat">{cat(f.category_id)}</span>
                 <span class="ft-view">{VIEW_LABEL[f.view]}</span>
                 <span class="ft-flags">{f.ai_summary ? '摘' : ''}{f.ai_translate_title ? '译' : ''}{f.fulltext ? '全' : ''}</span>
-                <span class={cx('ft-state', f.error_count ? 'bad' : f.paused ? 'muted' : 'good')} title={f.last_error ?? ''}>
-                  {f.paused ? '暂停' : f.error_count ? `✕ ${f.last_error?.slice(0, 24) ?? ''}` : f.last_ok_at ? ago(f.last_ok_at) : '待抓取'}
-                </span>
+                <FeedState f={f} stale={stale?.get(f.id)} />
               </button>
             )}
           </li>
@@ -150,9 +174,15 @@ function AddTab() {
   const [cands, setCands] = useState<DiscoverCandidate[]>([]);
   const [cat, setCat] = useState<number | null>(null);
   const [newCat, setNewCat] = useState('');
-  const discover = async (): Promise<void> => {
+  const discover = async (link = url): Promise<void> => {
     setBusy(true); setCands([]);
-    try { setCands((await api.discover(url.trim())).candidates); } catch (e) { notify((e as Error).message, true); } finally { setBusy(false); }
+    try { setCands((await api.discover(link.trim())).candidates); } catch (e) { notify((e as Error).message, true); } finally { setBusy(false); }
+  };
+  // A link pasted into the empty box is looked up at once: no 查找 to press.
+  const pasted = (e: ClipboardEvent): void => {
+    const text = e.clipboardData?.getData('text')?.trim() ?? '';
+    if (url.trim() || !/^(https?|rsshub):\/\/\S+$/i.test(text)) return;
+    e.preventDefault(); setUrl(text); void discover(text);
   };
   const add = async (c: (typeof cands)[number]): Promise<void> => {
     setBusy(true);
@@ -169,7 +199,7 @@ function AddTab() {
     <div class="tab-body narrow">
       <p class="lead">粘贴 RSS 地址、网站首页，或平台页面链接（公众号文章、豆瓣主页、微博、B站空间、小宇宙播客、知网期刊页），会认出是哪类源并换成订阅地址。RSSHub 路由可以写成 <code>rsshub://douban/people/ID/status</code>，实际地址按「抓取」页的 RSSHub 地址拼。</p>
       <form class="add-form" onSubmit={(e) => { e.preventDefault(); void discover(); }}>
-        <input class="input big" autoFocus placeholder="https://… 或 rsshub://…" value={url} onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)} />
+        <input class="input big" autoFocus placeholder="https://… 或 rsshub://…，粘贴进来就开始查找" value={url} onPaste={pasted} onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)} />
         <button class="btn primary" disabled={busy || !url.trim()}>{busy ? <span class="spinner sm" /> : '查找'}</button>
       </form>
       {cands.length > 0 && (
@@ -392,10 +422,12 @@ function FetchTab() {
   const s = app.value!.settings;
   const [form, setForm] = useState({ ...s, noProxy: s.noProxy.join(', ') });
   const num = (k: keyof typeof form) => (e: Event): void => setForm({ ...form, [k]: Number((e.currentTarget as HTMLInputElement).value) });
-  // 屏蔽词 are saved by their own section, so a stale copy here never writes over them.
-  const save = (): void => void act(() => { const { muteWords: _m, ...rest } = form; return api.saveSettings({ settings: { ...rest, noProxy: form.noProxy.split(/[,\s]+/).filter(Boolean) } }); }, '已保存');
+  // 屏蔽词 and 关注领域 are saved by their own sections, so a stale copy here never writes over them.
+  const [token, setToken] = useState('');
+  const save = (): void => void act(() => { const { muteWords: _m, noticeWords: _n, fieldTags: _t, fieldOffWords: _o, ...rest } = form; return api.saveSettings({ settings: { ...rest, noProxy: form.noProxy.split(/[,\s]+/).filter(Boolean) }, ...(token.trim() ? { wechat2rssToken: token.trim() } : {}) }); }, '已保存');
   return (
     <div class="tab-body narrow">
+      <FieldSection />
       <MuteSection />
       <div class="form-grid">
         <label>默认抓取间隔（秒）<input class="input" type="number" value={form.defaultTtl} onInput={num('defaultTtl')} /></label>
@@ -406,6 +438,8 @@ function FetchTab() {
         <label>RSSHub 地址<input class="input mono" value={form.rsshubBase} onInput={(e) => setForm({ ...form, rsshubBase: (e.currentTarget as HTMLInputElement).value })} /></label>
         <label>wechat2rss 地址（粘贴公众号文章链接时据此找到订阅；留空则不识别）<input class="input mono" value={form.wechat2rssBase} onInput={(e) => setForm({ ...form, wechat2rssBase: (e.currentTarget as HTMLInputElement).value })} /></label>
         <label>wechat2rss 的局域网地址（在家时这些订阅先走它，连不上自动改走上面的地址；留空不用）<input class="input mono" value={form.wechat2rssLan} placeholder="http://192.168.0.2:8080" onInput={(e) => setForm({ ...form, wechat2rssLan: (e.currentTarget as HTMLInputElement).value })} /></label>
+        <label>wechat2rss 的 RSS_TOKEN（填了之后，粘贴新公众号的文章链接会先在服务器上订阅它，一步加好；{app.value!.hasWechat2rssToken ? '已设，留空不改' : '未设'}）
+          <input class="input mono" type="password" autocomplete="off" value={token} onInput={(e) => setToken((e.currentTarget as HTMLInputElement).value)} /></label>
       </div>
       <label class="block">这些域名不走代理<input class="input mono" value={form.noProxy} onInput={(e) => setForm({ ...form, noProxy: (e.currentTarget as HTMLInputElement).value })} /></label>
       <h4>本机的 Zotero 与 OCR</h4>

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { judgeEntry, type FieldRules } from '../content/field.ts';
 import { type DB, type View, tx, newEntryId } from '../db.ts';
 import { indexEntry } from '../search.ts';
 import { sanitize, plainText, decodeEntities } from '../content/sanitize.ts';
@@ -22,6 +23,7 @@ export interface FeedRow {
   icon_url: string | null;
   paused: number;
   quiet?: number;           // entries arrive already read
+  field_filter?: number;    // 按领域筛: entries outside the reader's field are folded (content/field.ts)
   last_fetch_at: number;
   next_fetch_at: number;
   last_ok_at: number;
@@ -93,6 +95,9 @@ export interface IngestOptions {
   retention?: { days: number; keepMinPerFeed: number };
   // 屏蔽词 (settings.muteWords): an entry whose title has one comes in read (content/mute.ts).
   muteWords?: readonly string[];
+  // 按领域筛 (content/field.ts): in a feed so marked, a title with an 排除词 is folded as it comes in;
+  // the rest are judged again once tagged.
+  field?: FieldRules;
 }
 
 // How old an item may be and still come in as new. Separate from how long entries are kept: with
@@ -172,6 +177,7 @@ export function ingest(db: DB, feed: FeedRow, parsed: ParsedFeed, opts: IngestOp
         thumbnailOf(it.thumbnail, it.link || base), it.enclosures.length ? JSON.stringify(it.enclosures) : null, published, wantsWork ? 1 : 0,
         ...(read || mutedBy(title, null, muteWords) ? [1, now] : [0, null]));
       for (const c of it.categories.slice(0, 10)) insertTag.run(id, c.replace(/^#/, '').slice(0, 60));
+      if (feed.field_filter && opts.field) judgeEntry(db, id, opts.field, now);
       indexEntry(db, id);
       added++;
     }

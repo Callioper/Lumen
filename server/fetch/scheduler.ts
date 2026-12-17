@@ -1,3 +1,4 @@
+import { fieldRules } from '../content/field.ts';
 import type { DB } from '../db.ts';
 import type { Settings } from '../config.ts';
 import { httpGet, decodeBody, describeError, type FetchOptions, type FetchResult } from './http.ts';
@@ -119,7 +120,7 @@ export async function fetchFeed(db: DB, feed: FeedRow, settings: Settings): Prom
       return { ok: false, added: 0, error: err };
     }
     const parsed = await parseFeed(decodeBody(res.body, res.headers.get('content-type')));
-    const added = ingest(db, feed, parsed, { aiEnabled: settings.ai.enabled, retention: BACKLOG_WINDOW, muteWords: settings.muteWords });
+    const added = ingest(db, feed, parsed, { aiEnabled: settings.ai.enabled, retention: BACKLOG_WINDOW, muteWords: settings.muteWords, field: fieldRules(settings) });
     done(true, null, undefined, {
       etag: res.headers.get('etag'), lastModified: res.headers.get('last-modified'),
       siteUrl: parsed.siteUrl, image: parsed.image, title: parsed.title.trim(),

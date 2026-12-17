@@ -4,6 +4,8 @@ import { leadOf, mergeSimilar, chooseDaily, assembleDaily, missedPicks, pickExpl
 import { weeklyInput, assembleWeekly, type WeeklyStats } from '../server/report/weekly.ts';
 import { lastDay } from '../server/report/run.ts';
 import { renderDaily, renderWeekly } from '../server/report/render.ts';
+import { summarizeWeekBooks } from '../server/report/books.ts';
+import type { NewBook } from '../server/content/booklists.ts';
 
 const at = (s: string): number => Math.floor(new Date(s).getTime() / 1000);
 const item = (id: number, over: Partial<DailyItem> = {}): DailyItem =>
@@ -70,6 +72,30 @@ test('the weekly lists friends’ hot books and films when it has them', () => {
   assert.match(note, /^- \[风暴\]\(https:\/\/movie\.douban\.com\/subject\/2\/\)：2 位友邻（甲、乙） · 新上榜$/m);
   const empty = renderWeekly(assembleWeekly(p, [], { overview: '', groups: [] }, stats, { book: [], movie: [] }), 8780);
   assert.doesNotMatch(empty, /友邻热点/);
+});
+
+test('the weekly reports the week’s new books, those not yet in Zotero newest first', () => {
+  const stats: WeeklyStats = { arrived: 0, completed: 0, skimmed: 0, starred: 0, liked: 0, topFeeds: [] };
+  const p = { from: at('2026-10-19T00:00:00'), to: at('2026-10-26T00:00:00'), period: '2026-W43' };
+  const nb = (id: number, title: string, date: string, published: number, extra: { inZotero?: boolean; wished?: boolean; kind?: string; feed?: string; posts?: number } = {}): NewBook => ({
+    book: { title, authors: '某人', publisher: '某社', date, inZotero: extra.inZotero ?? false, wished: extra.wished ?? false, mine: null } as NewBook['book'],
+    from: { id, title: '书单', feed: extra.feed ?? '甲刊', feedId: 1, published }, posts: extra.posts ?? 1, topic: null, kind: extra.kind ?? null });
+  const books = [
+    nb(1, '旧年', '2025年', p.from + 10),
+    nb(2, '今秋', '2026年10月', p.from + 20, { kind: '学术', posts: 2 }),
+    nb(3, '在库', '2026年9月', p.from + 30, { inZotero: true, wished: true, kind: '学术', feed: '乙刊' }),
+    nb(4, '上周', '2026年10月', p.from - 10),
+  ];
+  const b = summarizeWeekBooks(books, p)!;
+  assert.deepEqual([b.total, b.posts, b.inZotero, b.wished], [3, 3, 1, 1]);
+  assert.deepEqual(b.picks.map((x) => x.title), ['今秋', '旧年']);
+  assert.deepEqual(b.kinds, [{ label: '学术', n: 2 }]);
+  assert.equal(summarizeWeekBooks(books.slice(3), p), undefined);
+  const note = renderWeekly(assembleWeekly(p, [], { overview: '', groups: [] }, stats, undefined, b), 8780);
+  assert.match(note, /^## 本周新书$/m);
+  assert.match(note, /^- 3 篇书单／书讯列出 3 本；已在 Zotero 1 本，标了想读 1 本$/m);
+  assert.match(note, /^- \[《今秋》\]\(http:\/\/127\.0\.0\.1:8780\/#entry=2\)　某人 · 某社 · 2026年10月　（2 篇推荐）$/m);
+  assert.doesNotMatch(renderWeekly(assembleWeekly(p, [], { overview: '', groups: [] }, stats), 8780), /本周新书/);
 });
 
 test('the daily note lists picks and groups', () => {

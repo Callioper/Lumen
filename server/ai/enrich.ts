@@ -1,3 +1,4 @@
+import { judgeEntry, fieldRules } from '../content/field.ts';
 import { marked } from 'marked';
 import type { DB } from '../db.ts';
 import { indexEntry } from '../search.ts';
@@ -136,6 +137,7 @@ export class Enricher {
       if (!force && tasks.classify && !tasks.summary && !tasks.title) {
         if (this.tagByNeighbours(id)) {
           this.db.prepare('UPDATE entry SET ai_state = ? WHERE id = ?').run(AI.DONE, id);
+          judgeEntry(this.db, id, fieldRules(s));
           this.onChange();
           return;
         }
@@ -163,6 +165,7 @@ export class Enricher {
       if (r.tags.length) this.db.prepare("DELETE FROM tag WHERE entry_id = ? AND source = 'knn'").run(id);
       const ins = this.db.prepare("INSERT OR IGNORE INTO tag (entry_id, name, source) VALUES (?, ?, 'ai')");
       for (const t of r.tags) ins.run(id, s.ai.tagPrefix + t);
+      judgeEntry(this.db, id, fieldRules(s));   // 按领域筛 waits for the tags (content/field.ts)
       this.onChange();
     } catch (e) {
       const retryable = e instanceof LlmError && e.retryable;

@@ -442,6 +442,8 @@ label.block { margin: 12px 0; }
 .ft-flags { color: var(--indigo); font-size: 11px; letter-spacing: 0.1em; }
 .ft-state { font-size: 12px; text-align: right; }
 .ft-state.good { color: var(--ink-3); }
+.ft-state.stale { color: var(--t-amber); }
+.stale-note { margin: 0 0 8px; }
 .feed-editor { padding: 14px 16px 16px; }
 .feed-editor header { display: flex; gap: 12px; align-items: flex-start; }
 .feed-editor header .grow { display: grid; gap: 6px; }
@@ -669,6 +671,15 @@ label.block { margin: 12px 0; }
 .ov-card.open::after { content: ''; position: absolute; left: 50%; bottom: -11px; width: 12px; height: 12px; transform: translateX(-50%) rotate(45deg);
   background: var(--surface); border-left: 1px solid var(--line-2); border-top: 1px solid var(--line-2); z-index: 1; }
 .ov-title { -webkit-line-clamp: 1; }
+/* 出版时间 on a book's card: 新书 in the seal colour, this year's tinted, older ones quiet. */
+.pub-badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 1;
+  padding: 3px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pub-badge b { font-weight: 700; letter-spacing: 0.04em; }
+.pub-badge.fresh { color: var(--seal); background: var(--seal-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seal) 35%, transparent); }
+.pub-badge.recent { color: var(--indigo); background: var(--indigo-soft); }
+.pub-badge.old { color: var(--ink-3); background: transparent; padding-left: 0; }
+.ov-panel-pub { margin: 2px 0 6px; }
+.ov-panel-pub .pub-badge { font-size: 13px; padding: 4px 9px; }
 .ov-info, .ov-said { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ov-said { color: var(--ink-2); font-family: var(--serif); }
 .ov-panel { grid-column: 1 / -1; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 22px; margin: 2px 0 6px; padding: 20px 22px;
@@ -762,6 +773,27 @@ label.block { margin: 12px 0; }
 .line.read .line-title { color: var(--ink-3); }
 .line-feed { flex: none; max-width: 32%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: var(--ink-3); }
 .line-time { flex: none; font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+/* 关注词 (settings.noticeWords): marked in teal in a title, apart from a search's vermilion; the row gets a teal edge. */
+mark.watch { background: var(--indigo-soft); color: inherit; border-radius: 2px; padding: 0 1px; box-shadow: inset 0 -1px 0 var(--indigo-line); }
+.row.watch-hit, .card.watch-hit { box-shadow: inset 3px 0 0 var(--indigo); }
+.line.watch-hit { background-image: linear-gradient(var(--indigo), var(--indigo)); background-size: 2px 56%; background-position: 3px center; background-repeat: no-repeat; }
+.line.watch-hit.read .line-title { color: var(--ink-2); }
+.watch-toggle { cursor: pointer; border: 0; }
+.watch-toggle.on { background: var(--indigo); color: var(--on-accent); }
+
+/* 按领域筛: a run folded as outside the reader's field is one quiet line; opened, each can be kept. */
+.fold-run { display: block; width: calc(100% - 16px); margin: 2px 8px; padding: 5px 12px 5px 22px; border: 1px dashed var(--line-2, var(--line));
+  border-radius: 8px; background: transparent; color: var(--ink-3); font-size: 12px; text-align: left; cursor: pointer;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease); }
+.fold-run:hover { background: var(--hover); color: var(--ink-2); }
+.fold-run:focus-visible { outline: 2px solid var(--indigo-line); outline-offset: 1px; }
+.fold-run.open { border-style: solid; color: var(--ink-2); }
+.fold-open { margin: 2px 0 8px; opacity: 0.82; }
+.fold-item { position: relative; }
+.fold-keep { position: absolute; right: 14px; top: 4px; z-index: 1; padding: 1px 8px; border-radius: 999px; background: var(--paper);
+  font-size: 11px; color: var(--indigo); opacity: 0; transition: opacity var(--fast) var(--ease); }
+.fold-item:hover .fold-keep, .fold-keep:focus-visible { opacity: 1; }
 
 /* 滚过即读 switch in the layout menu */
 .menu-item.toggle { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; padding-top: 10px; }
@@ -1053,6 +1085,12 @@ button.digest-title:hover { text-decoration: underline; text-underline-offset: 3
 .week-stats div { display: flex; flex-direction: column; align-items: flex-start; padding: 12px 14px; border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-1); }
 .week-stats b { font-family: var(--serif); font-size: 26px; font-weight: 700; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; }
 .week-stats span { margin-top: 2px; font-size: 12px; color: var(--ink-3); }
+.week-books { margin: 8px 0 0; padding-left: 1.6em; }
+.week-books li { padding: 5px 0; line-height: 1.5; }
+.week-books li + li { border-top: 1px dashed var(--line); }
+.week-books .link { padding: 0; border: 0; background: none; font: inherit; font-family: var(--serif); font-weight: 700; color: var(--ink); cursor: pointer; text-align: left; }
+.week-books .link:hover { color: var(--indigo); }
+.week-books small { display: block; font-size: 12px; color: var(--ink-3); }
 .friends { margin: 3em 0 0; padding-top: 1.2em; border-top: 1px solid var(--line); font-size: 14px; }
 .friends h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-3); }
 .friends-subject { display: flex; gap: 14px; padding: 10px 0; }
@@ -1449,3 +1487,8 @@ a.toc-title:hover { color: var(--indigo); text-decoration: underline; text-under
 .toc-ranks-name { flex: none; font-size: 12px; color: var(--ink-3); margin-right: 4px; }
 .icon-btn.flip-y svg { transform: scaleY(-1); }
 .menu-item:disabled { opacity: 0.45; pointer-events: none; }
+
+/* 设置 › 关注领域: 我的学科 as chips to tick. */
+.field-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.field-tags .chip { border: 0; cursor: pointer; }
+.field-tags .chip.on { background: var(--indigo); color: var(--on-accent); }

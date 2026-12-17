@@ -163,6 +163,7 @@ function main(): void {
     embeddingApiKey: secrets.embeddingApiKey,
     apiUser: user,
     apiPassword: process.env.LUMEN_API_PASSWORD ?? secrets.apiPassword,
+    wechat2rssToken: secrets.wechat2rssToken,
   });
 
   db.exec("INSERT INTO entry_fts(entry_fts) VALUES('optimize')");

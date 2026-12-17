@@ -2,6 +2,7 @@
 //   a 联合书单 account: 《书名》 / cover / 作者 著 / 译者 译 / 品牌 | 出版社 / ISBN：… / 定价：… / 推荐语
 //   豆瓣式书讯 (most publishers' and societies' accounts): 书名：… / 作者：… / 译者：… / 出版社：… / 出版年 / ISBN / 页数…
 // A book whose title cannot be found is left out rather than guessed.
+import { isDecorativeImage } from '../clip/clean.ts';
 
 export interface ListedBook {
   title: string;
@@ -36,9 +37,9 @@ const TRANSLATOR = /(?:译|翻译|编译|译注|审校)$/;
 // 「段义孚 著周尚意译」「刘婷 译松溪出版集团」: a role and what follows it run together on one line.
 // 译林、译文 are publishers, not a translator's role.
 const RUN_ON = /(\s(?:著|编著|主编|编|译(?![林文]))|(?:著|译(?![林文]))(?=\S.*(?:译|审校|出版社|书店|书局|集团|[|｜丨])))(?=[^\s；;，,、）)])/g;
-const PUBLISHER = /[|｜丨]|出版社|出版集团|出版公司|出版中心|书局|书店|印书馆|文献/;
+const PUBLISHER = /[|｜丨]|出版社|出版集团|出版公司|出版中心|书局|书店|书社|印书馆|文献/;   // 书社: 岳麓书社、巴蜀书社
 // A heading (基本信息、Publishing Information), a person ([德] 帕特尔) or a sentence is not a title.
-const BARE_NOT_TITLE = /[。，！？：:]|信息|Information|^[/／\[［【(（]/;
+const BARE_NOT_TITLE = /[。，！？：:]|信息|简介|Information|^[/／\[［【(（]/;
 const PERSON = /^\p{Script=Han}{2,4}$/u;
 const BLURB_HEAD = /^(?:About the Book\s*)?(?:[【\[]?(?:内容简介|内容提要|图书简介|简介|推荐语|推荐理由|编辑推荐)[】\]]?\s*[:：]?\s*)?/i;
 
@@ -46,9 +47,11 @@ const decode = (s: string): string => s.replace(/&nbsp;/g, ' ').replace(/&lt;/g,
   .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 
 // One line per paragraph, an image on a line of its own; a label left alone on its line takes the next one.
+// Animated GIFs are WeChat dividers and banners, never a cover: dropped, so the cover above a title is the
+// real one or none (and 豆瓣's then shows; 2026-12-17, 《整合世界》 in a 史学书单 took a divider).
 export function postLines(html: string): string[] {
   const lines = decode(html
-    .replace(/<img\b[^>]*?\ssrc="([^"]+)"[^>]*>/gi, (_m, src: string) => `\n[[img:${src}]]\n`)
+    .replace(/<img\b[^>]*?\ssrc="([^"]+)"[^>]*>/gi, (_m, src: string) => (isDecorativeImage(src) ? '\n' : `\n[[img:${src}]]\n`))
     .replace(/<\/(?:p|div|h\d|li|section|blockquote)>|<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ''))
     .replace(/(\S)\s*(ISBN\s*[:：])/g, '$1\n$2')                              // 「社会科学文献出版社ISBN：…」
@@ -57,8 +60,9 @@ export function postLines(html: string): string[] {
   return lines.flatMap((l, i) => (LABEL_ONLY.test(l) ? [] : i && LABEL_ONLY.test(lines[i - 1]) ? [lines[i - 1] + l] : [l]));
 }
 
-const isTitle = (l: string): boolean => TITLE.test(l) || /^书名\s*[:：]/.test(l);
-const titleOf = (l: string): string => (TITLE.exec(l)?.[1] ?? l.replace(/^书名\s*[:：]\s*/, '').replace(/^《|》$/g, '')).trim();
+// 「中文书名：思维的演化」 over 「英文书名：A Natural History of Human Thinking」 (2026-11): the Chinese one is the title.
+const isTitle = (l: string): boolean => TITLE.test(l) || /^(?:中文)?书名\s*[:：]/.test(l);
+const titleOf = (l: string): string => (TITLE.exec(l)?.[1] ?? l.replace(/^(?:中文)?书名\s*[:：]\s*/, '').replace(/^《|》$/g, '')).trim();
 
 // 「松溪出版集团 2026 年 9 月」: the date printed after the publisher goes to its own field.
 function setPublisher(book: ListedBook, l: string, append = false): void {
@@ -96,7 +100,8 @@ function readMeta(book: ListedBook, l: string): void {
 // postTitle: a book post with no title line of its own (「新书速递｜《娘家与婆家》」) is named by it.
 // A post that prints no ISBN can still be a list (《书名》 lines, each followed by who wrote it), but
 // only one that says so in its title: essays' notes and podcasts' show notes read the same way.
-export const LIST_POST = /书单|好书榜|好书|新书(?!选读)|书讯|荐书|书目|选书|阅读指南/;   // 「新书选读」 is an excerpt with notes
+// 「15本文化人类学必读经典」「这10本书」: books counted (two or more) or 必读 name a list too (2026-11-18).
+export const LIST_POST = /书单|好书榜|好书|新书(?!选读)|书讯|荐书|书目|选书|阅读指南|必读|(?:^|[^\d第])(?:[2-9]|\d{2,3})\s*本[^，。？！]{0,10}(?:书|经典|著作)/;   // 「新书选读」 is an excerpt with notes
 // 「孙竹评《双重人格》」: a review, which prints the book's card under its title (a review weekly, 2026-10).
 export const REVIEW_POST = /评《[^《》]+》/;
 // 「256页，48.00元」
@@ -124,7 +129,8 @@ const spacedLabel = (l: string): string => (/[。！？]/.test(l) ? l : l.replac
 
 export function extractBooks(html: string, postTitle = ''): ListedBook[] {
   const lines = joinedTitles(postLines(html)).map(spacedLabel);
-  const byIsbn = [...isbnBooks(lines, postTitle), ...rowBooks(lines)];
+  const isbnRows = [...isbnBooks(lines, postTitle), ...rowBooks(lines)];
+  const byIsbn = isbnRows.length ? isbnRows : fieldBooks(lines);
   const listed = byIsbn.length || !LIST_POST.test(postTitle) ? byIsbn : listedBooks(lines);
   const named = listed.length || !(LIST_POST.test(postTitle) || REVIEW_POST.test(postTitle)) ? listed
     : namedBook(lines, postTitle, !LIST_POST.test(postTitle));
@@ -234,6 +240,24 @@ function joinedTitles(lines: string[]): string[] {
   return out;
 }
 
+// 「书名：倩女：明末清初中国文学中的幽明与性别」 / 「作者：[美]蔡九迪」 / 「译者: 何博」 / 「出版社: 江苏人民出版社」 /
+// 「出版年: 2026-9」 and no ISBN (a publisher account's 每日一书, 2026-11-17): the labelled card read as one with an ISBN is.
+// A 书名 line with neither an author nor a publisher labelled under it is a book cited, not a card.
+function fieldBooks(lines: string[]): ListedBook[] {
+  const out: ListedBook[] = [];
+  lines.forEach((l, i) => {
+    if (!/^书名\s*[:：]/.test(l)) return;
+    const title = titleOf(l);
+    if (!title) return;
+    const book = blank(title);
+    for (let j = i + 1; j < lines.length && LABEL.test(lines[j]) && !/^书名\s*[:：]/.test(lines[j]); j++) readMeta(book, lines[j]);
+    if (!book.authors && !book.publisher) return;
+    book.cover = coverAbove(lines, i, 0);
+    out.push(book);
+  });
+  return out;
+}
+
 function rowBooks(lines: string[]): ListedBook[] {
   return lines.map((l) => ROW.exec(l)).filter((m): m is RegExpExecArray => !!m).map(([, title, who, price, isbn]) => {
     const book = blank(title.trim(), isbn);
@@ -279,6 +303,10 @@ function isbnBooks(lines: string[], postTitle: string): ListedBook[] {
   // 「每日一书 | 自由是一种没治的病」: a book column names its one book after the bar, without 《》.
   const named = /《([^《》]{1,80})》/.exec(postTitle)?.[1]
     ?? /^[^|｜丨]{0,8}书[^|｜丨]{0,8}\s*[|｜丨]\s*([^|｜丨《》]{2,40})$/.exec(postTitle)?.[1].trim();
+  // The column's own name, printed in bold over the card (a publisher account's 「每日一书」 with no 书名 line, 10-25),
+  // is the part of the post's title before the bar, never the book.
+  const column = /^([^|｜丨]{1,16}?)\s*[|｜丨]/.exec(postTitle)?.[1].replace(/\s+/g, '');
+  const isColumn = (l: string): boolean => !!column && l.replace(/\s+/g, '') === column;
   const blocks = anchors.map((at, n) => {
     const floor = n ? anchors[n - 1] + 1 : 0;
     for (let j = at - 1; j >= Math.max(floor, at - LOOK_BACK); j--) if (isTitle(lines[j])) return { at, start: j, title: titleOf(lines[j]) };
@@ -289,7 +317,10 @@ function isbnBooks(lines: string[], postTitle: string): ListedBook[] {
     for (; j > Math.max(floor, at - LOOK_BACK); j--) {
       const l = lines[j - 1];
       const role = l.length <= BY_LINE_CHARS && ROLE_END.test(l) && !!l.replace(ROLE_END, '').trim();
-      if (!(LABEL.test(l) || IMG.test(l) || dateOf(l) || SPEC.test(l) || PRICE.test(l) || role)) break;
+      // 「人民出版社」 printed unlabelled among the labels (a publisher account, 2026-11-10) is the publisher, not the title.
+      const press = l.length <= BY_LINE_CHARS && PUBLISHER.test(l) && !/[。，！？：:《]/.test(l);
+      const translated = l.length <= BY_LINE_CHARS && TRANSLATOR.test(l) && !!l.replace(TRANSLATOR, '').trim();
+      if (!(LABEL.test(l) || IMG.test(l) || dateOf(l) || SPEC.test(l) || PRICE.test(l) || role || press || translated)) break;
       byLine ||= role;
     }
     const above = j > floor ? lines[j - 1] : '';
@@ -301,8 +332,8 @@ function isbnBooks(lines: string[], postTitle: string): ListedBook[] {
     // A short name above labels that give no author is the author, printed unlabelled.
     const unnamed = !byLine && !run.some((l) => /^(?:作者|著者|编者|主编)\s*[:：]/.test(l));
     // A subtitle's colon is allowed when the author's line follows: 「心术与治道：荀子思想发微」 / 「洪涛 著」.
-    const notTitle = byLine ? /[。，！？]|信息|Information|^[/／\[［【(（]|[：:]$/ : BARE_NOT_TITLE;
-    if (above && above.length <= BARE_TITLE_CHARS && !notTitle.test(above) && !(unnamed && PERSON.test(above))) {
+    const notTitle = byLine ? /[。，！？]|信息|简介|Information|^[/／\[［【(（]|[：:]$/ : BARE_NOT_TITLE;
+    if (above && above.length <= BARE_TITLE_CHARS && !notTitle.test(above) && !(unnamed && PERSON.test(above)) && !isColumn(above)) {
       return { at, start: j - 1, title: above };
     }
     if (anchors.length === 1 && named) return { at, start: j - 1, title: named };
@@ -341,6 +372,8 @@ function readListMeta(book: ListedBook, line: string): void {
     if (date) { book.date ||= date; continue; }
     if (YEAR.test(part)) continue;
     if (TRANSLATOR.test(part)) book.translators ||= part;
+    // 「朱墨文，郁蓉图」: a picture book's writer, then its illustrator, who is not a publisher.
+    else if (book.authors && /^[^，,]{2,12}图$/.test(part) && !PUBLISHER.test(part)) book.authors += ` ${part}`;
     else if (ROLE_END.test(part) || !book.authors && !PUBLISHER.test(part)) book.authors ||= part;
     else if (!/[：:]$/.test(part)) setPublisher(book, part, true);   // 「推荐理由：」 heads what follows
   }
@@ -389,22 +422,51 @@ function namedBook(lines: string[], postTitle: string, review = false): ListedBo
   return [];
 }
 
-function listedBooks(lines: string[]): ListedBook[] {
+// 「《幻觉之战》，[德]弗里茨·费舍尔著，葛汉文译，商务印书馆2026年7月第一版，198.00元」: the whole card on the
+// title's line (中华读书报's 月度好书榜, 2026-11: none of its 20 books was read). An edition note in brackets
+// after the name is left out of the title.
+const INLINE_TITLE = /^(?:#?\d{1,3}[.、．)）]?\s*)?《([^《》]{1,80})》(?:[（(][^）)]{1,12}[）)])*[，,]\s*([^。！？]{4,160})$/;
+const INLINE_PRICE = /[，,]\s*([¥￥]?\d{1,4}(?:\.\d{1,2})?\s*元)$/;
+// 「商务印书馆2026年7月第一版」: the publisher and the date run together.
+const PUBLISHED_AT = /(\D)(\d{4})\s*年\s*(\d{1,2})\s*月(?:第[^，,]{1,4}版)?/;
+function readInline(book: ListedBook, rest: string): void {
+  const price = INLINE_PRICE.exec(rest);
+  if (price) book.price = price[1].replace(/\s+/g, '');
+  readListMeta(book, (price ? rest.slice(0, price.index) : rest).replace(PUBLISHED_AT, '$1，$2年$3月'));
+}
+// A picture printed again and again in one post (a divider between its books) is no book's cover.
+const DECOR_REPEATS = 3;
+function withoutDecor(lines: string[]): string[] {
+  const n = new Map<string, number>();
+  for (const l of lines) if (IMG.test(l)) n.set(l, (n.get(l) ?? 0) + 1);
+  return lines.filter((l) => (n.get(l) ?? 0) < DECOR_REPEATS);
+}
+
+function listedBooks(all: string[]): ListedBook[] {
+  const lines = withoutDecor(all);
   const titled = lines.map((l, i) => {
+    const inline = INLINE_TITLE.exec(l);
+    if (inline && PUBLISHER.test(inline[2])) return { i, title: inline[1].trim(), skip: 0, inline: inline[2] };
     const t = LIST_TITLE.exec(l)?.[1] ?? bareTitleAt(lines, i);
-    return t ? { i, title: t.trim(), skip: !LIST_TITLE.test(l) && /[：:]$/.test(l) ? 1 : 0 } : null;
-  }).filter((x): x is { i: number; title: string; skip: number } => !!x);
+    return t ? { i, title: t.trim(), skip: !LIST_TITLE.test(l) && /[：:]$/.test(l) ? 1 : 0, inline: '' } : null;
+  }).filter((x): x is { i: number; title: string; skip: number; inline: string } => !!x);
   const at = titled.map((x) => x.i);
-  const books = titled.map(({ i: t, title, skip }, n) => {
+  const onSale = new Set<ListedBook>();
+  const books = titled.map(({ i: t, title, skip, inline }, n) => {
     const book = blank(title);
-    // The cover sits just above the title, perhaps above its number too.
-    book.cover = coverAbove(lines, t, n ? at[n - 1] + 1 : 0);
+    if (inline) readInline(book, inline);
+    // The cover sits just above the title, perhaps above its number too; a one-line card's, just under it.
+    const under = inline ? IMG.exec(lines[t + 1] ?? '') : null;
+    book.cover = under ? under[1] : coverAbove(lines, t, n ? at[n - 1] + 1 : 0);
     const end = n + 1 < at.length ? at[n + 1] : lines.length;
     let j = t + 1 + skip;
     for (; j < Math.min(end, t + 1 + skip + META_LINES); j++) {
       const l = lines[j];
       // 豆瓣's weekly list: the title, its cover, then the labels.
       if (IMG.test(l) && j === t + 1 + skip && !book.cover) { book.cover = IMG.exec(l)![1]; continue; }
+      // 「（以上作品排名不分先后）」「（点击即可购买）」: a note, not who wrote it; what follows may still be.
+      // A link to buy it, right under the name, says it is a book on sale though nothing else is printed.
+      if (/^[（(][^）)]*[）)]$/.test(l)) { if (j === t + 1 + skip && /购买|购书|下单/.test(l)) onSale.add(book); continue; }
       if (IMG.test(l) || LIST_NUMBER.test(l) || l.length > META_CHARS || /[。！？]$/.test(l)) break;
       readListMeta(book, l);
     }
@@ -416,6 +478,6 @@ function listedBooks(lines: string[]): ListedBook[] {
       .filter((l) => l.length > META_CHARS / 2)
       .slice(0, BLURB_LINES).join('').slice(0, BLURB_CHARS);
     return book;
-  }).filter((b) => b.authors || b.publisher);
+  }).filter((b) => b.authors || b.publisher || onSale.has(b));
   return books.length >= MIN_LISTED ? books : [];
 }

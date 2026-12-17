@@ -1,3 +1,4 @@
+import { judgeAll, fieldRules, keepEntry } from '../content/field.ts';
 import { Hono, type Context } from 'hono';
 import { endAllSessions, hashPassword } from '../auth.ts';
 import { streamSSE } from 'hono/streaming';
@@ -18,14 +19,16 @@ import { httpGet, decodeBody } from '../fetch/http.ts';
 import { parseFeed, discoverFeedLinks } from '../fetch/parse.ts';
 import { inferView } from '../fetch/ingest.ts';
 import { recognizeSource } from '../fetch/recognize.ts';
+import { isWechatArticle, discoverWechat } from '../fetch/wechat2rss.ts';
 import { runReports, rerenderReports } from '../report/run.ts';
 import { postBooks, newBooks, bookPostIds } from '../content/booklists.ts';
 import { removeFeed, restoreFeed } from '../unsubscribe.ts';
-import { runExtract, pendingCount, canExtract, isExtracting, isStalled, type Extractor } from '../content/extract.ts';
+import { runExtract, pendingCount, canExtract, isExtracting, isStalled, readPostNow, type Extractor } from '../content/extract.ts';
+import { validateBooking, saveBooking } from '../content/booking.ts';
 import { canSortKinds, sortKinds } from '../content/bookkinds.ts';
 import { tocExtractor, journalTocs } from '../content/tocs.ts';
 import { RANK_FILTERS, schoolShort, type RankFilter } from '../content/ranks.ts';
-import { noticeExtractor, academicNotices, setWanted } from '../content/notices.ts';
+import { noticeExtractor, academicNotices, setWanted, replayKey } from '../content/notices.ts';
 import { reprintExtractor, reprintIndex } from '../content/reprints.ts';
 import { markWish, detailsFor, needsDetails, editionsOf, markInterest, DoubanError, type SubjectPage } from '../content/douban.ts';
 import { fillDetails } from '../content/bookdates.ts';
@@ -53,6 +56,7 @@ import { hasLibrary, zoteroLibrary, ownedState, type Owned } from '../content/li
 import { postPictures } from '../content/pictures.ts';
 import { checkUpdate, knownUpdate } from './update.ts';
 import { applyMuteWords } from '../content/mute.ts';
+import { staleFeeds } from '../fetch/stale.ts';
 
 export interface Deps {
   db: DB;
@@ -74,7 +78,7 @@ export interface Deps {
 const isLayout = (v: unknown): boolean => v === null || LAYOUTS.includes(v as never);
 const isScrollRead = (v: unknown): boolean => v === null || v === 0 || v === 1 || typeof v === 'boolean';
 
-const FEED_FIELDS = ['title', 'url', 'site_url', 'category_id', 'view', 'ttl', 'dedupe', 'ai_summary', 'ai_translate_title', 'ai_classify', 'fulltext', 'paused', 'layout', 'scroll_read', 'noisy', 'quiet'] as const;
+const FEED_FIELDS = ['title', 'url', 'site_url', 'category_id', 'view', 'ttl', 'dedupe', 'ai_summary', 'ai_translate_title', 'ai_classify', 'fulltext', 'paused', 'layout', 'scroll_read', 'noisy', 'quiet', 'field_filter'] as const;
 const PAGE = 40;
 const PICTURES_DEFAULT = 5;
 const PICTURES_MAX = 8;
@@ -87,8 +91,10 @@ function idParam(v: string | number | undefined): number | undefined {
   return n;
 }
 
-function scopeFrom(q: Record<string, string | undefined>): Scope {
+// watch=1: only what has a 关注词 in its title (settings.noticeWords, passed in as `words`).
+function scopeFrom(q: Record<string, string | undefined>, words: readonly string[] = []): Scope {
   return {
+    watch: q.watch === '1' ? words : undefined,
     view: q.view, layout: q.layout, feed: idParam(q.feed), category: idParam(q.category),
     tag: q.tag, q: q.q, filter: (['all', 'unread', 'starred'].includes(q.filter ?? '') ? q.filter : 'all') as Scope['filter'],
     snippet: q.snippet === 'long' ? 'long' : undefined,
@@ -133,9 +139,23 @@ export function apiApp(d: Deps): Hono {
   const embedQuery = queryEmbedder(d.getSettings, () => d.getSecrets().embeddingApiKey);
   // 期刊目录 and 学术动态 start a pass over the posts not read yet: how many those are (0 when no pass
   // can run), and whether the last pass was stopped by an outage and waits before the next.
+  // Counting what is left looks through the posts of half a year (social posts by their whole text),
+  // 0.1–3 s by how much of the file is in memory; asked on each 学术动态 / 期刊目录 request, and the desktop schedule app
+  // asks once a minute. So counted again only after PENDING_RECHECK_MS, or while a reading is on and
+  // the count is its progress; main.ts reads what came in every 10 minutes anyway (2026-11-22).
+  const PENDING_RECHECK_MS = 5 * 60_000;
+  const pendingAt = new Map<string, { at: number; left: number }>();
+  const pendingNow = <T,>(ex: Extractor<T>): number => {
+    const had = pendingAt.get(ex.kind);
+    // Only a count of none is kept: one left over is counted again, so a reading just done is seen.
+    if (had && had.left === 0 && !isExtracting(ex.kind) && Date.now() - had.at < PENDING_RECHECK_MS) return 0;
+    const left = pendingCount(db, ex);
+    pendingAt.set(ex.kind, { at: Date.now(), left });
+    return left;
+  };
   const readInBackground = <T,>(ex: Extractor<T>): { reading: number; stalled: boolean } => {
     if (!canExtract(d.getSettings(), d.getSecrets())) return { reading: 0, stalled: false };
-    const left = pendingCount(db, ex);
+    const left = pendingNow(ex);
     if (left) void runExtract(db, ex, d.getSettings(), d.getSecrets());
     return { reading: left && isExtracting(ex.kind) ? left : 0, stalled: left > 0 && isStalled(ex.kind) };
   };
@@ -146,7 +166,7 @@ export function apiApp(d: Deps): Hono {
   app.get('/state', (c) => {
     const s = d.getSettings();
     return c.json({ ...appState(db), views: VIEWS, aiQueue: d.enricher.queueSize(), fetching: d.scheduler.busy,
-      settings: s, hasAiKey: !!d.getSecrets().aiApiKey, hasEmbeddingKey: !!d.getSecrets().embeddingApiKey, translateError: d.translator.lastError, apiUser: d.getSecrets().apiUser, hasApiPassword: !!d.getSecrets().apiPassword,
+      settings: s, hasAiKey: !!d.getSecrets().aiApiKey, hasEmbeddingKey: !!d.getSecrets().embeddingApiKey, translateError: d.translator.lastError, apiUser: d.getSecrets().apiUser, hasApiPassword: !!d.getSecrets().apiPassword, hasWechat2rssToken: !!d.getSecrets().wechat2rssToken,
       doubanSync: !!extras.doubanWish, hasZotero: hasLibrary(), update: knownUpdate() });
   });
 
@@ -155,23 +175,23 @@ export function apiApp(d: Deps): Hono {
     const limit = Math.max(1, Math.min(Math.trunc(Number(q.limit)) || PAGE, 200));
     if (q.sort === 'rec') {
       const offset = Math.max(0, Math.trunc(Number(q.offset)) || 0);
-      const page = recommendPage(db, d.embedder.index, d.getSettings().embedding.model, scopeFrom(q), offset, limit);
+      const page = recommendPage(db, d.embedder.index, d.getSettings().embedding.model, scopeFrom(q, d.getSettings().noticeWords), offset, limit);
       return c.json({ ...page, items: withSubjects(db, withDestinations(db, page.items)) });
     }
     if (q.sort === 'relevance' && q.q?.trim()) {
       const offset = Math.max(0, Math.trunc(Number(q.offset)) || 0);
-      return c.json({ items: withSubjects(db, withDestinations(db, searchEntries(db, scopeFrom(q), offset, limit))) });
+      return c.json({ items: withSubjects(db, withDestinations(db, searchEntries(db, scopeFrom(q, d.getSettings().noticeWords), offset, limit))) });
     }
     if (q.sort === 'semantic' && q.q?.trim()) {
       const offset = Math.max(0, Math.trunc(Number(q.offset)) || 0);
       try {
-        return c.json({ items: withSubjects(db, withDestinations(db, await semanticSearch(db, d.embedder.index, d.getSettings().embedding.model, embedQuery, scopeFrom(q), offset, limit))) });
+        return c.json({ items: withSubjects(db, withDestinations(db, await semanticSearch(db, d.embedder.index, d.getSettings().embedding.model, embedQuery, scopeFrom(q, d.getSettings().noticeWords), offset, limit))) });
       } catch (e) {
         return c.json({ error: `「意思相近」没搜成：${(e as Error).message}` }, 502);
       }
     }
     const before = parseCursor(q.before);
-    return c.json({ items: withSubjects(db, withDestinations(db, listEntries(db, scopeFrom(q), before, limit, q.sort === 'oldest'))) });
+    return c.json({ items: withSubjects(db, withDestinations(db, listEntries(db, scopeFrom(q, d.getSettings().noticeWords), before, limit, q.sort === 'oldest'))) });
   });
 
   // Why the 推荐 order placed an entry where it did; shown under the article.
@@ -293,6 +313,26 @@ export function apiApp(d: Deps): Hono {
     return c.json({ ok: true, wanted: b.want });
   });
 
+  // 预约 by hand (Lumen's 学术动态 or a desktop schedule app): the pasted notice is kept, read now, and what it holds marked 预约.
+  app.post('/notices/book', async (c) => {
+    const input = validateBooking(await c.req.json().catch(() => null));
+    if (typeof input === 'string') return bad(input);
+    const settings = d.getSettings(), secrets = d.getSecrets();
+    if (!canExtract(settings, secrets)) return bad('要先在设置里开 AI，才能从文字里读出时间和入口');
+    const saved = saveBooking(db, input);
+    changed();
+    try {
+      const found = await readPostNow(db, noticeExtractor, { id: saved.id, title: saved.title, published: Math.floor(Date.now() / 1000) }, settings, secrets);
+      if (!found?.length) return c.json({ ok: false, entryId: saved.id, error: '没从这段文字里读出会议或直播，补上时间、名称再试' });
+      for (const n of found) setWanted(db, replayKey(n), true, n.name, n.date);
+      changed();
+      return c.json({ ok: true, entryId: saved.id, booked: found.map((n) => ({ name: n.name, date: n.date, time: n.time ?? '', live: n.live })) });
+    } catch (e) {
+      log.warn(`[预约] #${saved.id} 没读成：${(e as Error).message}`);
+      return c.json({ ok: false, entryId: saved.id, error: `AI 没读成：${(e as Error).message}` }, 502);
+    }
+  });
+
   // 豆瓣's cover, date, authors and publisher for a listed book its post leaves some of out,
   // asked for as its tile comes into view.
   app.get('/books/details', async (c) => {
@@ -300,7 +340,8 @@ export function apiApp(d: Deps): Hono {
     if (!title || title.length > 200) return bad('书名无效');
     const isbn = /^[0-9X]{10,13}$/.test(c.req.query('isbn') ?? '') ? c.req.query('isbn')! : '';
     try {
-      return c.json(await detailsFor(db, { title, isbn }));
+      const authors = (c.req.query('authors') ?? '').slice(0, 200);
+      return c.json(await detailsFor(db, { title, isbn, authors }));
     } catch (err) {
       if (err instanceof DoubanError) return c.json({ error: err.message });
       throw err;
@@ -309,12 +350,13 @@ export function apiApp(d: Deps): Hono {
 
   // Mark a listed book 想读, on the reader's click (on 豆瓣 too where an extra does that).
   app.post('/books/wish', async (c) => {
-    const b = await c.req.json<{ title?: unknown; isbn?: unknown; subject?: unknown }>().catch(() => ({} as Record<string, unknown>));
+    const b = await c.req.json<{ title?: unknown; isbn?: unknown; subject?: unknown; authors?: unknown }>().catch(() => ({} as Record<string, unknown>));
     if (typeof b.title !== 'string' || !b.title.trim() || b.title.length > 200) return bad('书名无效');
     const isbn = typeof b.isbn === 'string' && /^[0-9X]{10,13}$/.test(b.isbn) ? b.isbn : '';
     const subject = typeof b.subject === 'string' && /^\d{1,12}$/.test(b.subject) ? b.subject : null;
     try {
-      const r = await markWish(db, { title: b.title.trim(), isbn, subject });
+      const authors = typeof b.authors === 'string' ? b.authors.slice(0, 200) : '';
+      const r = await markWish(db, { title: b.title.trim(), isbn, subject, authors });
       log.info(`[books] 想读：${b.title}（豆瓣 ${r.subject}${r.synced ? '，已同步' : ''}）`);
       return c.json({ ok: true, subject: r.subject, synced: r.synced });
     } catch (err) {
@@ -383,6 +425,15 @@ export function apiApp(d: Deps): Hono {
     return c.json({ ok: true });
   });
 
+  // 不该折叠: one folded by 按领域筛 is the reader's after all, and stays shown (content/field.ts).
+  app.post('/entries/:id/keep-field', (c) => {
+    const id = idParam(c.req.param('id'));
+    if (!id) return bad('id 无效');
+    keepEntry(db, id);
+    changed();
+    return c.json({ ok: true });
+  });
+
   app.get('/entries/:id/related', (c) => {
     const id = idParam(c.req.param('id'));
     if (id === undefined) return bad('缺少 id');
@@ -413,7 +464,7 @@ export function apiApp(d: Deps): Hono {
 
   app.post('/entries/mark-all', async (c) => {
     const b = await body<Record<string, string> & { upTo?: number }>(c);
-    const w = scopeWhere({ ...scopeFrom(b), filter: 'unread' });
+    const w = scopeWhere({ ...scopeFrom(b, d.getSettings().noticeWords), filter: 'unread' });
     const upTo = Number(b.upTo) || Number.MAX_SAFE_INTEGER;
     const r = db.prepare(`UPDATE entry SET is_read = 1, read_at = ? WHERE id IN (SELECT e.id FROM entry e JOIN feed f ON f.id = e.feed_id ${w.sql} AND e.id <= ?)`)
       .run(Math.floor(Date.now() / 1000), ...w.args, upTo);
@@ -434,7 +485,7 @@ export function apiApp(d: Deps): Hono {
       if ((b.side !== 'older' && b.side !== 'newer') || !Number.isSafeInteger(published) || !Number.isSafeInteger(id)) return bad('要给 side（older/newer）、published 和 id');
       bound = { side: b.side, published, id };
     }
-    const ids = markReadBeyond(db, scopeFrom(b), bound);
+    const ids = markReadBeyond(db, scopeFrom(b, d.getSettings().noticeWords), bound);
     changed();
     return c.json({ ok: true, ids });
   });
@@ -672,6 +723,11 @@ export function apiApp(d: Deps): Hono {
     if (typeof url !== 'string' || !/^(https?|rsshub):\/\//i.test(url)) return bad('请输入 http(s):// 或 rsshub:// 开头的地址');
     const s = d.getSettings();
     const subscribed = (u: string): boolean => !!db.prepare('SELECT 1 FROM feed WHERE url = ? AND removed = 0').get(u);
+    // A WeChat article: its account is read off the page, and added on wechat2rss when it is not there yet.
+    if (isWechatArticle(url)) {
+      const w = await discoverWechat(url, s, d.getSecrets().wechat2rssToken);
+      if (w) return c.json({ candidates: [{ ...w, subscribed: subscribed(w.url) }] });
+    }
     const known = recognizeSource(url, s.wechat2rssBase);
     if (known.length) {
       // A recognized page: probe each feed it maps to, and keep a failed one with its reason (a WeChat
@@ -744,8 +800,10 @@ export function apiApp(d: Deps): Hono {
     }
     if (!sets.length) return bad('没有可改的字段');
     db.prepare(`UPDATE feed SET ${sets.join(', ')} WHERE id = ?`).run(...args, id);
+    // 按领域筛 turned on or off: its entries are folded or unfolded now (content/field.ts).
+    const field = 'field_filter' in b ? judgeAll(db, fieldRules(d.getSettings())) : undefined;
     changed();
-    return c.json({ ok: true });
+    return c.json({ ok: true, ...(field ? { field } : {}) });
   });
 
   app.delete('/feeds/:id', (c) => {
@@ -754,6 +812,9 @@ export function apiApp(d: Deps): Hono {
     changed();
     return c.json({ ok: true, kept });
   });
+
+  // 设置 › 订阅源 › 久未更新: fetched fine, nothing new for long against the feed's own pace.
+  app.get('/feeds/stale', (c) => c.json({ feeds: staleFeeds(db) }));
 
   app.post('/feeds/:id/refresh', async (c) => {
     const out = await d.scheduler.refreshNow(Number(c.req.param('id')));
@@ -815,9 +876,9 @@ export function apiApp(d: Deps): Hono {
   });
 
   app.put('/settings', async (c) => {
-    const b = await body<{ settings?: Partial<Settings>; aiApiKey?: string; embeddingApiKey?: string; apiPassword?: string; apiUser?: string }>(c);
+    const b = await body<{ settings?: Partial<Settings>; aiApiKey?: string; embeddingApiKey?: string; apiPassword?: string; apiUser?: string; wechat2rssToken?: string }>(c);
     // Every check before anything is saved: a 400 used to come back after the settings were already written.
-    for (const k of ['aiApiKey', 'embeddingApiKey', 'apiPassword', 'apiUser'] as const) {
+    for (const k of ['aiApiKey', 'embeddingApiKey', 'apiPassword', 'apiUser', 'wechat2rssToken'] as const) {
       if (b[k] !== undefined && typeof b[k] !== 'string') return bad(`${k} 应为字符串`);
     }
     const next = b.settings ? mergeSettings(d.getSettings(), b.settings) : d.getSettings();
@@ -833,16 +894,21 @@ export function apiApp(d: Deps): Hono {
     // New 屏蔽词 also take the unread entries already here.
     const added = next.muteWords.filter((w) => !cur.muteWords.includes(w));
     const muted = added.length ? applyMuteWords(db, added) : 0;
-    if (b.aiApiKey !== undefined || b.embeddingApiKey !== undefined || b.apiPassword !== undefined || b.apiUser !== undefined) {
+    // 关注词, 我的学科 or 排除词 changed: the 按领域筛 feeds are judged again (content/field.ts).
+    const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((w, i) => w === y[i]);
+    const field = same(next.noticeWords, cur.noticeWords) && same(next.fieldTags, cur.fieldTags) && same(next.fieldOffWords, cur.fieldOffWords)
+      && next.ai.tagPrefix === cur.ai.tagPrefix ? undefined : judgeAll(db, fieldRules(next));
+    if (b.aiApiKey !== undefined || b.embeddingApiKey !== undefined || b.apiPassword !== undefined || b.apiUser !== undefined || b.wechat2rssToken !== undefined) {
       const cur = d.getSecrets();
       d.setSecrets({ aiApiKey: b.aiApiKey ?? cur.aiApiKey, embeddingApiKey: b.embeddingApiKey ?? cur.embeddingApiKey,
-        apiPassword: b.apiPassword === undefined ? cur.apiPassword : hashPassword(b.apiPassword), apiUser: b.apiUser || cur.apiUser });
+        apiPassword: b.apiPassword === undefined ? cur.apiPassword : hashPassword(b.apiPassword), apiUser: b.apiUser || cur.apiUser,
+        wechat2rssToken: b.wechat2rssToken === undefined ? cur.wechat2rssToken : b.wechat2rssToken.trim() });
       // A new password or user name signs every browser out; the phone clients' tokens change with it too.
       if (b.apiPassword !== undefined || (b.apiUser && b.apiUser !== cur.apiUser)) endAllSessions(db);
     }
     if (b.settings?.embedding !== undefined || b.embeddingApiKey !== undefined) d.embedder.resume();
     changed();
-    return c.json({ ok: true, muted });
+    return c.json({ ok: true, muted, ...(field ? { field } : {}) });
   });
 
   app.get('/events', (c) => streamSSE(c, async (stream) => {

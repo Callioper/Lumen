@@ -23,7 +23,7 @@ function seed(): ReturnType<typeof openDb> {
 
 test('old entries go, except starred, archived and the newest per feed', () => {
   const db = seed();
-  assert.equal(pruneOld(db, RULES), 3);
+  assert.equal(pruneOld(db, RULES).length, 3);
   const left = (db.prepare('SELECT id FROM entry ORDER BY id').all() as { id: number }[]).map((r) => r.id);
   assert.deepEqual(left, [2, 3, 6]);
 });
@@ -50,7 +50,7 @@ test('a feed re-serving its back catalogue does not refill what retention remove
   assert.equal(ingest(db, feed, parsed as never, { aiEnabled: false, now, retention: rules }), 4);
   const titles = () => (db.prepare('SELECT title FROM entry ORDER BY published DESC').all() as { title: string }[]).map((r) => r.title);
   assert.deepEqual(titles(), ['第10期', '第9期', '第8期', '第7期']);
-  assert.equal(pruneOld(db, { retention: { ...rules, maxPerFeed: 400 } } as Settings), 0);
+  assert.equal(pruneOld(db, { retention: { ...rules, maxPerFeed: 400 } } as Settings).length, 0);
   assert.equal(ingest(db, feed, parsed as never, { aiEnabled: false, now, retention: rules }), 0);
   // A genuinely new episode still comes in.
   assert.equal(ingest(db, feed, { ...parsed, items: [ep(11, 0), ...parsed.items] } as never, { aiEnabled: false, now, retention: rules }), 1);
@@ -64,7 +64,7 @@ test('retention keeps the newest by publication even when old items were inserte
   add.run(1, 'recent', 'recent', now - 86400);
   add.run(2, 'old-a', 'old-a', OLD);
   add.run(3, 'old-b', 'old-b', OLD - 1);
-  assert.equal(pruneOld(db, RULES), 2);
+  assert.equal(pruneOld(db, RULES).length, 2);
   assert.deepEqual((db.prepare('SELECT guid FROM entry').all() as { guid: string }[]).map((r) => r.guid), ['recent']);
 });
 
@@ -83,7 +83,7 @@ test('with storage set to keep everything, only noisy feeds are pruned; Douban m
   for (let i = 3; i < 60; i++) { add.run(100 + i, 2, `bb${i}`, `噪声${i}`, OLD - i); add.run(200 + i, 3, `cc${i}`, `某人 看过: 《片${i}》`, OLD - i); }
   const removed = pruneOld(db, forever);
   const count = (where: string): number => (db.prepare(`SELECT COUNT(*) AS n FROM entry WHERE ${where}`).get() as { n: number }).n;
-  assert.equal(removed, 10);
+  assert.equal(removed.length, 10);
   assert.equal(count('feed_id = 1'), 3);
   assert.equal(count('feed_id = 2'), 50);
   assert.equal(count("feed_id = 3 AND title LIKE '% 读过: 《%' OR feed_id = 3 AND title LIKE '% 看过: 《%'"), 60);
@@ -108,7 +108,7 @@ test('a quiet feed’s entries arrive read but are stored like any other', async
 test('posts 学术动态 or 期刊目录 were read out of, and 书单 新书 lists, outlast their feed\'s limits', () => {
   const db = seed();
   db.prepare("INSERT INTO extract (entry_id, kind, version, data, at) VALUES (1, 'notice', 2, '[]', 0), (4, 'toc', 1, NULL, 0)").run();
-  assert.equal(pruneOld(db, RULES, [5]), 1);
+  assert.equal(pruneOld(db, RULES, [5]).length, 1);
   const left = (db.prepare('SELECT id FROM entry ORDER BY id').all() as { id: number }[]).map((r) => r.id);
   assert.deepEqual(left, [1, 2, 3, 5, 6]);         // 4 was read and found not to be one
 });

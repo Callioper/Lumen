@@ -19,7 +19,8 @@ export interface Extractor<T> {
   label: string;                         // in the log
   version: number;
   maxTokens: number;
-  candidates(db: DB, since: number): Post[];
+  // afterId: only entries with a larger id (ids follow insertion time: db.ts newEntryId).
+  candidates(db: DB, since: number, afterId?: number): Post[];
   ask(post: Post, text: string): ChatMessage[];
   read(raw: unknown, text: string): T | null;
   // The text to read where the post's own is not all of it (a post set in pictures: ocr.ts); its
@@ -73,11 +74,38 @@ export function pendingCount<T>(db: DB, ex: Extractor<T>, now = Date.now()): num
   return unread(db, ex, now).length;
 }
 
+// The candidates of half a year, kept between calls. Looking them all up again (a LIKE over every social
+// post's whole text) held the server up 1–15 s, the long ones when the file was not in memory, and it was
+// done on each 学术动态 request and a desktop schedule app's once-a-minute ask whenever a post was left to read (2026-12-03:
+// 446 stalls in 6 h, the worst 75 s). Now only the entries added since are looked through, the last
+// RECENT_MS of them again so a full text fetched after the post came in is seen; the whole is looked up
+// afresh every FULL_RESCAN_MS, which also lets go of deleted entries.
+const FULL_RESCAN_MS = 6 * 3_600_000;
+const RECENT_MS = 30 * 60_000;
+interface Kept { posts: Map<number, Post>; cursor: number; fullAt: number }
+const keptByDb = new WeakMap<DB, Map<ExtractKind, Kept>>();
+
+function candidatesKept<T>(db: DB, ex: Extractor<T>, since: number, now: number): Post[] {
+  // Entries older than this are not looked at again until the next full rescan.
+  const cursor = (now - RECENT_MS) * 1000;
+  let kept = keptByDb.get(db);
+  if (!kept) { kept = new Map(); keptByDb.set(db, kept); }
+  let k = kept.get(ex.kind);
+  if (!k || now - k.fullAt > FULL_RESCAN_MS || now < k.fullAt) {
+    k = { posts: new Map(ex.candidates(db, since).map((p) => [p.id, p])), cursor, fullAt: now };
+    kept.set(ex.kind, k);
+  } else {
+    for (const p of ex.candidates(db, since, k.cursor)) k.posts.set(p.id, p);
+    k.cursor = Math.max(k.cursor, cursor);
+  }
+  return [...k.posts.values()].filter((p) => p.published > since);
+}
+
 function unread<T>(db: DB, ex: Extractor<T>, now: number): Post[] {
   const since = Math.floor(now / 1000) - LOOK_BACK_DAYS * 86_400;
   const done = new Set((db.prepare('SELECT entry_id FROM extract WHERE kind = ? AND version = ?').all(ex.kind, ex.version) as { entry_id: number }[])
     .map((r) => r.entry_id));
-  return ex.candidates(db, since).filter((p) => !done.has(p.id));
+  return candidatesKept(db, ex, since, now).filter((p) => !done.has(p.id)).sort((a, b) => b.published - a.published);
 }
 
 // A post the AI could not be got to read (its answer cut short or garbled, or it timed out each try):

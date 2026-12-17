@@ -92,8 +92,11 @@ export class VectorIndex {
   get(model: string, id: number): Float32Array | undefined { return this.load(model).get(id); }
   size(model: string): number { return this.load(model).size; }
   add(model: string, id: number, v: Float32Array): void { if (this.vecs && this.model === model) this.vecs.set(id, v); }
-  // Retention removed entries: rebuild on the next read.
+  // Rebuild on the next read.
   reset(): void { this.vecs = null; }
+  // Retention removed entries: let go of theirs. Rebuilding instead read all ~90 MB of vectors back on
+  // the main thread, seconds to tens of seconds when the file was not in memory (2026-12-03).
+  remove(ids: readonly number[]): void { if (this.vecs) for (const id of ids) this.vecs.delete(id); }
 
   nearest(model: string, id: number, k: number, minSim: number): { id: number; sim: number }[] {
     const q = this.load(model).get(id);

@@ -146,6 +146,10 @@ export function notify(text: string, error = false, action?: ToastAction): void 
   setTimeout(() => { if (toast.value?.text === text) toast.value = null; }, error ? 6000 : action ? 5000 : 2500);
 }
 
+// 关注: the list narrowed to titles with a 关注词 (settings.noticeWords); for this session only.
+export const watchOnly = signal(false);
+export const watchWords = computed(() => app.value?.settings.noticeWords ?? []);
+
 export function scope(): Scope {
   const s = selection.value;
   // A search looks through everything read or not: what was read is what one goes back for.
@@ -160,6 +164,7 @@ export function scope(): Scope {
   // From local midnight, so paging through the results does not move the window.
   if (query.value && searchSince.value !== 'any') sc.since = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) - SINCE_DAYS[searchSince.value] * 86400;
   if (query.value && searchKept.value) sc.kept = searchKept.value;
+  if (watchOnly.value && !query.value) sc.watch = 1;
   return sc;
 }
 

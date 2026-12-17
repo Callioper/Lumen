@@ -7,7 +7,7 @@ const DAY = 86400;
 const now = 1_800_000_000;
 const group = (subject: string, kind: MarkGroup['kind'], marks: [string, string, number, string?][]): MarkGroup => ({
   key: `${kind}:${subject}`, kind, title: `T${subject}`, url: null, cover: null, info: '', people: 0, unread: 0, latest: now,
-  subject, wished: false,
+  subject, wished: false, pubdate: '',
   marks: marks.map(([who, action, ago, comment], i) => ({ id: i, who, action, comment: comment ?? '', published: now - ago * DAY, is_read: 1, link: null })),
 });
 

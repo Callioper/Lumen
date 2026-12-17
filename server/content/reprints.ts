@@ -39,10 +39,10 @@ const prompt = (title: string, text: string): string => `推文标题：${title}
 ${text}`;
 
 // The 书报资料中心's contents posts; its other posts (立项名单, 征订, 喜报) are not.
-function candidates(db: DB, since: number): Post[] {
+function candidates(db: DB, since: number, afterId = 0): Post[] {
   return db.prepare(`SELECT e.id, e.title, e.published FROM entry e JOIN feed f ON f.id = e.feed_id
-    WHERE e.published > ? AND f.view = 'article' AND (e.title LIKE '%全文转载%目录%' OR e.title LIKE '%复印报刊资料最新目录%')
-    ORDER BY e.published DESC`).all(since) as unknown as Post[];
+    WHERE e.published > ? AND e.id > ? AND f.view = 'article' AND (e.title LIKE '%全文转载%目录%' OR e.title LIKE '%复印报刊资料最新目录%')
+    ORDER BY e.published DESC`).all(since, afterId) as unknown as Post[];
 }
 
 // What a contents page prints besides the contents: the imprint, set beside them.

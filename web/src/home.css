@@ -133,3 +133,20 @@
 .home-update { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; max-width: 980px; margin: 0 auto 22px; padding: 10px 14px; border: 1px solid var(--indigo-line); border-radius: 10px; background: var(--raised); font-size: 13px; }
 .home-update > span { flex: 1 1 260px; min-width: 0; }
 .home-update a:not(.btn) { color: var(--indigo); }
+
+/* 你关注的: titles with a 关注词, the word in front in teal. */
+.watch-words { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; }
+.watch-words .chip { border: 0; cursor: pointer; }
+.watch-words .chip small { color: var(--indigo); }
+.watch-words .chip.on { background: var(--indigo); color: var(--on-accent); }
+.watch-words .chip.on small { color: inherit; opacity: .8; }
+.watch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.watch-list button { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; width: 100%;
+  padding: 9px 10px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background var(--fast) var(--ease); }
+.watch-list button:hover { background: var(--hover); }
+.watch-list button:focus-visible { outline: 2px solid var(--indigo-line); outline-offset: -2px; }
+.watch-word { grid-row: 1 / span 2; align-self: start; margin-top: 2px; padding: 1px 8px; border-radius: 999px; background: var(--indigo-soft);
+  color: var(--indigo); font: 600 11.5px/1.6 var(--sans); white-space: nowrap; }
+.watch-list b { font: 600 14.5px/1.5 var(--serif); }
+.watch-list small { font-size: 12px; color: var(--ink-3); }

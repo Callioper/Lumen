@@ -19,7 +19,11 @@ interface PostRow { id: number; title: string; html: string | null; feed: string
 const DOULIST_POST = /关注书单|豆列/;
 // 「想读心性现实主义论稿」: a 豆瓣 mark of one book is not a 书单.
 const MARK_POST = /^(?:想读|读过|在读|看过|想看|在看)/;
-const FEED_CACHE_MS = 30 * 60_000;    // how long before the whole table is scanned again
+// How long before the whole table is scanned again. Every 30 minutes, as it was, held the server up
+// 2 s each time, 10–30 s when the 1 GB file was not in memory (2026-12-03): now the posts of the last
+// RECENT_MS are scanned again with each new one instead, which catches a full text fetched after its post.
+const FEED_CACHE_MS = 6 * 3_600_000;
+const RECENT_MS = 30 * 60_000;
 
 // A 豆列 cached before dates had their own field printed them after the publisher: 「三联书店 · 2018-12」.
 function withDate(b: ListedBook): ListedBook {
@@ -83,13 +87,15 @@ function bookPosts(db: DB): ScannedPost[] {
   const top = (db.prepare('SELECT max(id) AS m FROM entry').get() as { m: number | null }).m ?? 0;
   const fresh = feedCache && feedCache.db === db && Date.now() - feedCache.at < FEED_CACHE_MS ? feedCache : null;
   if (fresh && fresh.top === top) return fresh.posts;
+  // Scanned again from here: the entries of the last RECENT_MS (ids follow insertion time, db.ts newEntryId).
+  const from = fresh ? Math.min(fresh.top, (Date.now() - RECENT_MS) * 1000) : 0;
   const rows = db.prepare(`SELECT e.id, e.title, COALESCE(e.content_full, e.content) AS html, f.title AS feed, f.id AS feed_id, e.published, e.link
     FROM entry e JOIN feed f ON f.id = e.feed_id
     WHERE e.id > ? AND (e.title LIKE '%书%' OR e.title LIKE '%评《%' OR COALESCE(e.content_full, e.content) LIKE '%：《%' OR COALESCE(e.content_full, e.content) LIKE '%ISBN%' OR e.title LIKE '%(评论: %') ORDER BY e.published DESC, e.id DESC`)
-    .all(fresh?.top ?? 0) as unknown as PostRow[];
+    .all(from) as unknown as PostRow[];
   const scanned = rows.flatMap(scanPost);
   const posts = fresh
-    ? [...scanned, ...fresh.posts].sort((a, b) => b.row.published - a.row.published || b.row.id - a.row.id)
+    ? [...scanned, ...fresh.posts.filter((p) => p.row.id <= from)].sort((a, b) => b.row.published - a.row.published || b.row.id - a.row.id)
     : scanned;
   feedCache = { db, at: fresh?.at ?? Date.now(), top, posts };
   return posts;

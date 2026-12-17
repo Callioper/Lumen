@@ -2,6 +2,7 @@
 // accounts post, read by the AI (extract.ts) into one item each (a post that rounds up fifteen
 // conferences gives fifteen). A conference posted by two accounts, or in a first and a second
 // notice, shows once; what is still to come is listed nearest first.
+import { foldedIds } from './field.ts';
 import type { DB } from '../db.ts';
 import type { Settings } from '../config.ts';
 import type { ChatMessage } from '../ai/llm.ts';
@@ -63,14 +64,17 @@ ${text}`;
 // An article title 学术动态 reads: one that names a notice and does not say it is over.
 export const looksLikeNotice = (title: string): boolean => TITLE_HINTS.some((w) => title.toLowerCase().includes(w.toLowerCase())) && !OVER.test(title);
 
-function candidates(db: DB, since: number): Post[] {
+function candidates(db: DB, since: number, afterId = 0): Post[] {
   const like = (col: string, words: readonly string[]): string => words.map(() => `${col} LIKE ?`).join(' OR ');
   const args = (words: readonly string[]): string[] => words.map((w) => `%${w}%`);
-  return (db.prepare(`SELECT e.id, e.title, e.published FROM entry e JOIN feed f ON f.id = e.feed_id
-    WHERE e.published > ? AND (
+  // Looking through all of half a year, the titles are read from their index (db.ts entry_pub_title);
+  // the few entries after afterId are found by id.
+  const by = afterId ? '' : 'INDEXED BY entry_pub_title';
+  return (db.prepare(`SELECT e.id, e.title, e.published FROM entry e ${by} JOIN feed f ON f.id = e.feed_id
+    WHERE e.published > ? AND e.id > ? AND (
       (f.view = 'article' AND (${like('e.title', TITLE_HINTS)}))
       OR (f.view = 'social' AND NOT (${MARK_WHERE}) AND (${like('COALESCE(e.content_full, e.content)', BODY_HINTS)})))`)
-    .all(since, ...args(TITLE_HINTS), ...args(BODY_HINTS)) as unknown as Post[]).filter((r) => !OVER.test(r.title));
+    .all(since, afterId, ...args(TITLE_HINTS), ...args(BODY_HINTS)) as unknown as Post[]).filter((r) => !OVER.test(r.title));
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -233,15 +237,27 @@ export function setWanted(db: DB, key: string, want: boolean, name = '', date = 
 const wantedKeys = (db: DB): Set<string> =>
   new Set((db.prepare('SELECT key FROM notice_want').all() as { key: string }[]).map((r) => r.key));
 
-export function academicNotices(db: DB, opts: { kind: string; past: boolean; online?: boolean; replayable?: boolean; wanted?: boolean; words?: readonly string[]; now?: Date }):
-  { items: NoticeView[]; kinds: Count[]; past: number; online: number; replayable: number; wanted: number } {
-  const now = opts.now ?? new Date();
-  const today = localDay(now);
-  const staleBefore = Math.floor(now.getTime() / 1000) - OPEN_FOR_DAYS * 86_400;
-  const recordedSince = localDay(new Date(now.getTime() - RECORDED_FOR_DAYS * 86_400_000));
-  const replays = storedReplays(db);
-  const wants = wantedKeys(db);
-  const words = opts.words ?? [];
+// The events folded out of every notice read, with the posts each was read from. Worked out again
+// only when the AI has read something since (count and latest `at` of the notice rows): folding
+// compares each event with every one before it, and doing it on each request held the server
+// 2–5 s about once a minute, which is how often a desktop schedule app asks for 想听 (2026-11-22).
+interface Folded { views: { view: NoticeView; ids: number[] }[]; posts: Map<number, { image: string | null; notices: number }> }
+const folds = new WeakMap<DB, { mark: string; folded: Folded }>();
+const FOLD_KEEP_MS = 30 * 60_000;
+function foldedNotices(db: DB): Folded {
+  // `at` is in seconds: a post read again within the second of the latest leaves count and max as
+  // they were, but not the sum.
+  const row = db.prepare('SELECT count(*) AS n, max(at) AS at, total(at) AS sum FROM extract WHERE kind = ?').get('notice') as { n: number; at: number | null; sum: number };
+  // …and at least every FOLD_KEEP_MS, for what changes on the post itself (its title, its picture).
+  const mark = `${row.n}|${row.at ?? 0}|${row.sum}|${Math.floor(Date.now() / FOLD_KEEP_MS)}`;
+  const had = folds.get(db);
+  if (had && had.mark === mark) return had.folded;
+  const folded = foldNotices(db);
+  folds.set(db, { mark, folded });
+  return folded;
+}
+
+function foldNotices(db: DB): Folded {
   const byKey = new Map<string, NoticeView>();
   const keyOfView = new Map<string, string>();
   // Every post an event was read from: the way in is looked for in all of them.
@@ -270,9 +286,37 @@ export function academicNotices(db: DB, opts: { kind: string; past: boolean; onl
       keyOfView.set(k, nk);
     }
   }
+  return { views: [...byKey.values()].map((view) => ({ view, ids: postsOf.get(view) ?? [view.post.id] })), posts };
+}
+
+// Matching write-ups to events is the other slow part; kept while neither the events nor the
+// write-ups looked at (recaps.ts caches those 5 minutes, and the window moves a day at a time) change.
+const recapMatches = new WeakMap<Folded, { mark: string; found: Map<string, Recap[]> }>();
+function matchedRecaps(folded: Folded, recaps: Recap[]): Map<string, Recap[]> {
+  const mark = `${recaps.length}|${recaps[0]?.id ?? 0}|${recaps[recaps.length - 1]?.id ?? 0}`;
+  const had = recapMatches.get(folded);
+  if (had && had.mark === mark) return had.found;
+  const found = matchRecaps(folded.views.map((x) => x.view), recaps, replayKey);
+  recapMatches.set(folded, { mark, found });
+  return found;
+}
+
+export function academicNotices(db: DB, opts: { kind: string; past: boolean; online?: boolean; replayable?: boolean; wanted?: boolean; words?: readonly string[]; now?: Date; allFields?: boolean }):
+  { items: NoticeView[]; kinds: Count[]; past: number; online: number; replayable: number; wanted: number; offField: number } {
+  const now = opts.now ?? new Date();
+  const today = localDay(now);
+  const staleBefore = Math.floor(now.getTime() / 1000) - OPEN_FOR_DAYS * 86_400;
+  const recordedSince = localDay(new Date(now.getTime() - RECORDED_FOR_DAYS * 86_400_000));
+  const replays = storedReplays(db);
+  const wants = wantedKeys(db);
+  const words = opts.words ?? [];
+  const folded = foldedNotices(db);
+  const { posts } = folded;
+  // Built afresh each time from the cached fold, which is never changed (the views below are copies).
+  const postsOf = new Map<NoticeView, number[]>(folded.views.map((x) => [x.view, x.ids]));
   // A write-up comes after the event, so looked for a while further back than a notice is kept.
-  const recaps = matchRecaps([...byKey.values()], recentRecaps(db, staleBefore - RECAP_LOOKBACK_DAYS * 86_400), replayKey);
-  const all = [...byKey.values()].map((v) => {
+  const recaps = matchedRecaps(folded, recentRecaps(db, staleBefore - RECAP_LOOKBACK_DAYS * 86_400));
+  const all = folded.views.map(({ view: v }) => {
     const ids = postsOf.get(v) ?? [v.post.id];
     const next = nextOf(v, today);
     // An undated call stays open a while; one posted months ago is likely closed.
@@ -289,13 +333,20 @@ export function academicNotices(db: DB, opts: { kind: string; past: boolean; onl
     postsOf.set(out, ids);
     return out;
   });
+  // 按领域筛 (content/field.ts): an event read only out of folded posts is left out, unless its name has a
+  // 关注词 or it was booked (预约); the page says how many.
+  const offPosts = opts.allFields ? new Set<number>() : foldedIds(db);
+  const outside = (v: NoticeView): boolean => !v.wanted && !noticeHits({ ...v, summary: '', organizer: '', speakers: [] }, words).length
+    && (postsOf.get(v) ?? [v.post.id]).every((id) => offPosts.has(id));
+  const offField = all.filter(outside).length;
+  const kept = offField ? all.filter((v) => !outside(v)) : all;
   const rank: Record<NoticeStatus, number> = { upcoming: 0, open: 1, recorded: 2, past: 3 };
   const when = (v: NoticeView): string => (v.next!.what === '进行中' ? today : v.next!.date);     // what is on now first
-  all.sort((a, b) => rank[a.status] - rank[b.status]
+  kept.sort((a, b) => rank[a.status] - rank[b.status]
     || (a.status === 'upcoming' ? when(a).localeCompare(when(b)) : b.post.published - a.post.published));
   const again = (v: NoticeView): boolean => (v.status === 'recorded' || v.status === 'past') && (v.replays.length > 0 || v.recaps.length > 0);
-  const shown = opts.wanted ? all.filter((v) => v.wanted && v.status !== 'past')
-    : opts.replayable ? all.filter(again) : opts.past ? all : all.filter((v) => v.status !== 'past');
+  const shown = opts.wanted ? kept.filter((v) => v.wanted && v.status !== 'past')
+    : opts.replayable ? kept.filter(again) : opts.past ? kept : kept.filter((v) => v.status !== 'past');
   const counts = new Map<string, number>();
   for (const v of shown) counts.set(v.kind, (counts.get(v.kind) ?? 0) + 1);
   const kinds = NOTICE_KINDS.filter((k) => counts.has(k)).map((k) => ({ label: k, n: counts.get(k)! }));
@@ -317,15 +368,15 @@ export function academicNotices(db: DB, opts: { kind: string; past: boolean; onl
     return time ? { ...v, time } : v;
   };
   const items = shown.filter((v) => (!opts.kind || v.kind === opts.kind) && (!opts.online || remote(v))).map(withAccess).map(withTime);
-  const live = all.filter((v) => v.status !== 'past');
-  return { items, kinds, past: all.length - live.length, online: live.filter(remote).length, replayable: all.filter(again).length,
-    wanted: live.filter((v) => v.wanted).length };
+  const live = kept.filter((v) => v.status !== 'past');
+  return { items, kinds, past: kept.length - live.length, online: live.filter(remote).length, replayable: kept.filter(again).length,
+    wanted: live.filter((v) => v.wanted).length, offField: all.filter((v) => v.status !== 'past' && outside(v)).length };
 }
 
 // The events a post is about: read from it (role 'own'), or written up in it after the day ('recap').
 export interface PostEvent { view: NoticeView; role: 'own' | 'recap' }
 export function eventsOfPost(db: DB, id: number, now = new Date()): PostEvent[] {
-  return academicNotices(db, { kind: '', past: true, now }).items.flatMap((view): PostEvent[] =>
+  return academicNotices(db, { kind: '', past: true, now, allFields: true }).items.flatMap((view): PostEvent[] =>
     (view.postIds ?? [view.post.id]).includes(id) ? [{ view, role: 'own' }]
       : view.recaps.some((r) => r.id === id) ? [{ view, role: 'recap' }] : []);
 }

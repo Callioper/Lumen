@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractBooks, dateOf } from '../server/content/books.ts';
+import { LIST_POST, extractBooks, dateOf } from '../server/content/books.ts';
 
 const p = (...lines: string[]): string => lines.map((l) => `<p>${l}</p>`).join('');
 
@@ -186,6 +186,14 @@ test('「每日一书 | 书名」: a labelled card with no title line takes the 
   assert.deepEqual(extractBooks(html, '学术活动 | 自由是一种没治的病').map((b) => b.title), []);
 });
 
+test('the column\'s own name printed above the card is not the title: 「每日一书」 over 作者/出版社/ISBN', () => {
+  // a publisher account, 2026-10-25: the bold 「每日一书」, the cover, then the labels with no 书名 line
+  const html = p('<strong>每日一书</strong>', '<img src="https://x/img-proxy/?k=2">', '作者 ：孙某', '出版社 ：松溪出版社', '出版年： 2026-10',
+    'ISBN ：9787010284194', '主要内容', '一段介绍。');
+  assert.deepEqual(extractBooks(html, '每日一书｜中央红军长征初期电文研究').map((b) => [b.title, b.authors, b.isbn]),
+    [['中央红军长征初期电文研究', '孙某', '9787010284194']]);
+});
+
 test('豆瓣\'s card copied with spaces for colons: 「出版年 2026-9」 above the ISBN is not the title', () => {
   const html = p('每日一书', '基本信息', '作者 林某', '出版社 松溪出版集团', '出版年 2026-9', 'ISBN 9787108084422', '页数 576页', '内容简介', '一段介绍。', '目录', '向下滑动查看更多', '第一章');
   const [book] = extractBooks(html, '每日一书｜“批评”的想象力：两个人与一个时代');
@@ -214,4 +222,72 @@ test('a 豆瓣 书评 names its book and subject at its head, in the feed\'s new
     [['松溪政治研究', '37536825', 'https://img1.doubanio.com/view/subject/m/public/s1.jpg']]);
   // a podcast's index linking a book is not a review
   assert.equal(extractBooks('<h2>相关索引</h2><ul><li><a href="https://book.douban.com/subject/36463571/">《巴别塔》</a></li></ul>', 'E22 走进《巴别塔》').length, 0);
+});
+
+test('a list printing each book on one line: 「《书名》（全3册），某某主编，某某出版社2026年7月第一版，268.00元」', () => {
+  // 中华读书报月度好书榜 (2026-11-17): the line, the cover, the blurb, then one divider repeated between books
+  const divider = '<img src="https://x/img-proxy/?k=div">';
+  const book = (line: string, k: string): string[] => [line, `<img src="https://x/img-proxy/?k=${k}">`, '一段介绍，说这本书讲了什么，写得怎么样，值得一读的理由在哪里，作者此前又写过哪些书，这一本与它们有什么不同。', divider];
+  const html = p('中华读书报月度好书榜始于2006年。', divider,
+    '《中华读书报》2026年、2027年征订正在进行，恭请读者朋友到当地邮局订阅。',
+    ...book('《图说中国古代物质文化常识》（全3册），姜某主编，松溪文献出版社2026年7月第一版，268.00元', 'a'),
+    ...book('《幻觉之战：1911-1914年的德国政策》，[德]弗里茨·费某著，葛某译，商务印书馆2026年7月第一版，198.00元', 'b'),
+    ...book('《四千里》，罗某著，北京十月文艺出版社、四川文艺出版社2026年10月第一版，68.00元', 'c'));
+  const books = extractBooks(html, '2026年11月中华读书报月度好书榜（20种）');
+  assert.deepEqual(books.map((b) => [b.title, b.authors, b.translators, b.publisher, b.date, b.price, b.cover]), [
+    ['图说中国古代物质文化常识', '姜某主编', '', '松溪文献出版社', '2026年7月', '268.00元', 'https://x/img-proxy/?k=a'],
+    ['幻觉之战：1911-1914年的德国政策', '[德]弗里茨·费某著', '葛某译', '商务印书馆', '2026年7月', '198.00元', 'https://x/img-proxy/?k=b'],
+    ['四千里', '罗某著', '', '北京十月文艺出版社、四川文艺出版社', '2026年10月', '68.00元', 'https://x/img-proxy/?k=c'],
+  ]);
+  assert.match(books[0].blurb, /一段介绍/);
+});
+
+test('a one-line card read whole: 岳麓书社 is a publisher, 「某某文，某某图」 are both its makers', () => {
+  const html = p(
+    '《赴金山：19世纪淘金热中的华人移民与全球政治》，[美]艾某著，乌某、龚某译，岳麓书社2026年10月第一版，98.00元',
+    '《我爱北京天安门》，朱某文，郁某图，贵州人民出版社2026年9月第一版，58.00元',
+    '《沙海星途》，刘某著，浙江教育出版社2026年9月第一版，35.00元');
+  assert.deepEqual(extractBooks(html, '2026年10月中华读书报月度好书榜（20种）').map((b) => [b.title, b.authors, b.publisher]), [
+    ['赴金山：19世纪淘金热中的华人移民与全球政治', '[美]艾某著', '岳麓书社'],
+    ['我爱北京天安门', '朱某文 郁某图', '贵州人民出版社'],
+    ['沙海星途', '刘某著', '浙江教育出版社'],
+  ]);
+});
+
+test('a note in brackets under the last book (「（以上作品排名不分先后）」) is not its author', () => {
+  const html = p('《甲书》', '某甲 著', '松溪出版社', '《乙书》', '某乙 著', '松溪出版社', '《丁书》', '某丁 著', '松溪出版社', '《丙书》', '（以上作品排名不分先后）');
+  assert.deepEqual(extractBooks(html, '9月文学报好书榜').map((b) => [b.title, b.authors]), [['甲书', '某甲 著'], ['乙书', '某乙 著'], ['丁书', '某丁 著']]);
+});
+
+test('a title that counts books or says 必读 is a list: 「15本文化人类学必读经典」', () => {
+  for (const t of ['15本文化人类学必读经典', '人类学入门必读书目', '这10本书，读懂现代中国']) assert.ok(LIST_POST.test(t), t);
+  for (const t of ['读了一年书的感受', '1本书也没读完的一年？', '东野圭吾走了，遗憾没能看到自己的第106本书上市']) assert.ok(!LIST_POST.test(t), t);
+});
+
+test('a labelled card with no ISBN (a publisher account 每日一书) is read: 书名 / 作者 / 译者 / 出版社 / 出版年', () => {
+  const html = ['<p>每日一书</p>', '<p>基本信息</p>', '<p>书名：倩女：明末清初中国文学中的幽明与性别</p>', '<p>作者：[美]蔡九迪</p>',
+    '<p>译者: 何博</p>', '<p>出版社: 江苏人民出版社</p>', '<p>出版年: 2026-9</p>', '<p>内容信息</p>', '<p>明清易代，社会动荡。</p>'].join('');
+  const [b, ...rest] = extractBooks(html, '每日一书｜倩女：明末清初中国文学中的幽明与性别');
+  assert.deepEqual(rest, []);
+  assert.deepEqual([b.title, b.authors, b.translators, b.publisher, b.date], ['倩女：明末清初中国文学中的幽明与性别', '[美]蔡九迪', '何博', '江苏人民出版社', '2026年9月']);
+  // a 书名 line with nothing labelled under it is a book cited, not a card
+  assert.deepEqual(extractBooks('<p>书名：某书</p><p>这本书讲的是……</p>', '读书随笔'), []);
+});
+
+test('an unlabelled publisher among the labels is not the title; 中文书名 is the title over 英文书名', () => {
+  const html = ['<p>每日一书</p>', '<p>01</p>', '<p>基本信息</p>', '<p>作者：邓招华</p>', '<p>人民出版社</p>', '<p>出版年：2026-8</p>', '<p>ISBN:9787010281612</p>'].join('');
+  const [b] = extractBooks(html, '每日一书 | 整合与建构：20世纪40年代中国现代诗学整体研究');
+  assert.deepEqual([b.title, b.authors, b.publisher], ['整合与建构：20世纪40年代中国现代诗学整体研究', '邓招华', '人民出版社']);
+  const two = ['<p>书籍信息</p>', '<p>中文书名：思维的演化</p>', '<p>英文书名：A Natural History of Human Thinking</p>', '<p>[美]迈克尔·托马塞洛 著</p>',
+    '<p>苏彦捷 等 译</p>', '<p>出版社：中国人民大学出版社</p>', '<p>ISBN：978-7-300-35451-4</p>'].join('');
+  assert.equal(extractBooks(two, '相比人工智能，我们的智能从何而来?｜ 书籍推荐')[0].title, '思维的演化');
+});
+
+test('an animated GIF above a title is a WeChat divider, not the cover (2026-12-17, 《整合世界》)', () => {
+  const gif = 'https://wechat2rss.example/img-proxy/?k=1&amp;u=https%3A%2F%2Fmmbiz.qpic.cn%2Fsz_mmbiz_gif%2Fabc%2F640%3Fwx_fmt%3Dgif';
+  const html = `<p><img src="${gif}"></p><p>书名：整合世界：19世纪英国的全球治理</p><p>作者：阿兰·莱斯特</p>`
+    + '<p>出版社：浙江大学出版社</p><p>ISBN：9787308277594</p>';
+  const [b] = extractBooks(html, '史学书单｜11月新上市史学类好书汇总');
+  assert.equal(b.title, '整合世界：19世纪英国的全球治理');
+  assert.equal(b.cover, null);
 });

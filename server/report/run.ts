@@ -11,6 +11,7 @@ import { writeGroups } from './write.ts';
 import { collectDaily, assembleDaily, openedIds, missedPicks, DAILY_VOICE, type DailyReport, type DailyItem } from './daily.ts';
 import { weeklyInput, assembleWeekly, weeklyStats, WEEKLY_VOICE, type WeeklyReport } from './weekly.ts';
 import { weeklyHot } from './hot.ts';
+import { weeklyBooks } from './books.ts';
 import { checkZotero } from './zotero.ts';
 import { renderPapers, renderDaily, renderWeekly, rangeLabel, rangeSlug, type PapersReport } from './render.ts';
 
@@ -101,7 +102,7 @@ export async function buildWeekly(d: ReportDeps, p: Period & { period: string })
   const { lines } = weeklyInput(dailies);
   if (!lines.length) return null;
   const written = await writeGroups(lines, '一周里每天日报的议题（括号里是日期和条数）', d.settings, d.secrets.aiApiKey, WEEKLY_VOICE);
-  return assembleWeekly(p, dailies, written, weeklyStats(d.db, p), weeklyHot(d.db, p.to));
+  return assembleWeekly(p, dailies, written, weeklyStats(d.db, p), weeklyHot(d.db, p.to), weeklyBooks(d.db, p));
 }
 
 const KIND_NAME = { papers: '论文周报', daily: '日报', weekly: '周报' } as const;

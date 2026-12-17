@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { openDb } from '../server/db.ts';
 import type { Settings, Secrets } from '../server/config.ts';
-import { runExtract, isStalled, type Extractor, type Post } from '../server/content/extract.ts';
+import { runExtract, isStalled, pendingCount, type Extractor, type Post } from '../server/content/extract.ts';
 
 // A stand-in AI service: each test says what it answers.
 let reply: { status: number; body: string } = { status: 200, body: '' };
@@ -71,4 +71,26 @@ test('an answer that cannot be read is tried again on the next pass, then given 
   await runExtract(db, flaky, settings, secrets, Date.now() + 2 * LATER);
   assert.deepEqual(rows(), [{ entry_id: 1, data: null }, { entry_id: 2, data: null }]);
   assert.equal(n, 4);
+});
+
+test('what is left is counted from the entries added since, the whole looked up again only now and then', () => {
+  const { db } = setup(['<p>一</p>']);
+  const calls: (number | undefined)[] = [];
+  const ex: Extractor<unknown> = {
+    ...extractor('notice'),
+    candidates: (d, since, afterId = 0) => {
+      calls.push(afterId);
+      return d.prepare('SELECT id, title, published FROM entry WHERE published > ? AND id > ?').all(since, afterId) as unknown as Post[];
+    },
+  };
+  const now = Date.now();
+  assert.equal(pendingCount(db, ex, now), 1);
+  assert.deepEqual(calls, [0]);                                   // the first count looks through all
+  const id = now * 1000;                                          // ids follow insertion time (newEntryId)
+  db.prepare('INSERT INTO entry (id, feed_id, guid, title, content, published, is_read) VALUES (?, 1, ?, ?, ?, ?, 0)')
+    .run(id, 'g-new', '新推文', '<p>新</p>', Math.floor(now / 1000));
+  assert.equal(pendingCount(db, ex, now + 1000), 2);              // the new one is found
+  assert.ok((calls[1] ?? 0) > 0 && (calls[1] ?? 0) < id);         // by looking only at the recent ones
+  assert.equal(pendingCount(db, ex, now + 7 * 3_600_000), 2);
+  assert.equal(calls.at(-1), 0);                                  // and after six hours, all again
 });

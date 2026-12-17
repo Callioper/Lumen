@@ -1,5 +1,5 @@
 // 首页: what not to miss first — what falls on today, calls closing soon and talks or conferences about
-// to start, read out of the posts (学术动态) — then new books and what is waiting to be read. With room
+// to start, read out of the posts (学术动态) — then what has a 关注词 (HomeWatch.tsx), new books and what is waiting to be read. With room
 // beside the lists, a click shows the notice on the right instead of opening it in place.
 // The Lumen name and the house button open it.
 import { useEffect, useState } from 'preact/hooks';
@@ -12,6 +12,7 @@ import { dueSoon, DEADLINE_DAYS, EVENT_DAYS } from '../due.ts';
 import { TopFeeds, AiTags, topFeeds, topAiTags } from './Overview.tsx';
 import { Icon } from './Icon.tsx';
 import { WishButton } from './Books.tsx';
+import { Watched } from './HomeWatch.tsx';
 import { cx, proxiedCover, toneOf } from '../util.ts';
 import '../home.css';
 
@@ -252,6 +253,7 @@ export function HomeView() {
                   empty={waiting || `${EVENT_DAYS} 天内没有要开始的。`} />
               </>
             )}
+            <Watched />
             <Shelf books={books} />
             <Recs items={recs} />
             {unread > 0 && (

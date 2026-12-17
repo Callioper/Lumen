@@ -4,15 +4,16 @@ export type Layout = 'list' | 'social' | 'cards' | 'masonry' | 'compact' | 'dige
 export interface Category { id: number; name: string; sort: number; layout: Layout | null; scroll_read: number | null }
 export interface Feed {
   id: number; title: string; url: string; site_url: string | null; category_id: number | null; view: View; layout: Layout | null; scroll_read: number | null; ttl: number;
-  dedupe: 'guid' | 'title'; ai_summary: number; ai_translate_title: number; ai_classify: number; fulltext: number; paused: number; noisy: number; quiet: number;
+  dedupe: 'guid' | 'title'; ai_summary: number; ai_translate_title: number; ai_classify: number; fulltext: number; paused: number; noisy: number; quiet: number; field_filter?: number;
   last_ok_at: number; last_fetch_at: number; next_fetch_at: number; error_count: number; last_error: string | null; unread: number;
 }
+export interface StaleFeed { id: number; quietDays: number | null; usualGap: number | null }
 export interface TagCount { name: string; source: string; n: number; unread: number }
 export interface Settings {
   host: string; webLogin: boolean;   // webLogin: devices other than this one sign in (server/auth.ts)
   defaultTtl: number; fetchConcurrency: number; perHostConcurrency: number; fetchTimeoutMs: number;
   proxy: string; noProxy: string[]; rsshubBase: string;
-  wechat2rssBase: string; wechat2rssLan: string; muteWords: string[]; noticeWords?: string[]; zoteroDb: string; ocrPython: string; ocrEngine: string;   // '' = Zotero's default place; OCR off
+  wechat2rssBase: string; wechat2rssLan: string; muteWords: string[]; noticeWords?: string[]; fieldTags?: string[]; fieldOffWords?: string[]; zoteroDb: string; ocrPython: string; ocrEngine: string;   // '' = Zotero's default place; OCR off
   updateCheck: boolean;              // once a day, ask GitHub whether a newer Lumen is out
   retention: { days: number; keepMinPerFeed: number; maxPerFeed: number };
   ai: { enabled: boolean; baseUrl: string; model: string; concurrency: number; maxInputChars: number; summaryMinChars: number; tagPrefix: string; allowedTags: string[] };
@@ -32,7 +33,7 @@ export interface JobsState { jobs: Job[]; aiQueue: number; fetching: number }
 export interface AppState {
   categories: Category[]; feeds: Feed[]; tags: TagCount[];
   totals: { unread: number; starred: number; total: number };
-  marksUnread: number; aiQueue: number; fetching: number; settings: Settings; hasAiKey: boolean; hasEmbeddingKey: boolean; translateError: string | null; apiUser: string; hasApiPassword: boolean;
+  marksUnread: number; aiQueue: number; fetching: number; settings: Settings; hasAiKey: boolean; hasEmbeddingKey: boolean; translateError: string | null; apiUser: string; hasApiPassword: boolean; hasWechat2rssToken?: boolean;
   update?: UpdateInfo | null;        // a newer version found by the daily check or 检查更新 (server/api/update.ts)
   doubanSync?: boolean;   // 想读 also written to 豆瓣 (the author's install only, server/extras.ts)
   hasZotero?: boolean;    // a Zotero database was found, so 在库 can be told
@@ -56,11 +57,19 @@ export interface DailyReport {
   picks: DailyItem[]; groups: { name: string; summary: string; items: DailyItem[] }[];
   explore?: DailyItem | null;   // 破茧
 }
+// 周报「本周新书」 (server/report/books.ts).
+export interface WeeklyBookPick { id: number; title: string; authors: string; publisher: string; date: string; kind: string | null; posts: number }
+export interface WeeklyBooks {
+  total: number; posts: number; inZotero: number | null; wished: number;
+  kinds: { label: string; n: number }[]; feeds: { feed: string; n: number }[]; picks: WeeklyBookPick[];
+}
+
 export interface WeeklyReport {
   kind: 'weekly'; period: string; from: number; to: number; overview: string; total: number; dailies: string[];
   threads: { name: string; summary: string; days: string[]; items: DailyItem[]; more: number }[];
   stats: { arrived: number; completed: number; skimmed: number; starred: number; liked: number; topFeeds: { feed: string; opened: number }[] };
   hot?: { book: HotPick[]; movie: HotPick[] };
+  books?: WeeklyBooks;   // 本周新书, in weeklies built from 2026-11-18 on
 }
 export interface HotPick { subject: string; title: string; people: number; who: string; isNew: boolean }
 export type AnyReport = PapersReport | DailyReport | WeeklyReport;
@@ -73,6 +82,7 @@ export interface MarkGroup {
   key: string; kind: 'book' | 'movie' | 'music' | 'game' | 'other'; title: string; url: string | null;
   cover: string | null; info: string; people: number; unread: number; latest: number; marks: Mark[];
   subject: string | null; wished: boolean;
+  pubdate?: string;   // a book's 出版年: 「2026年10月」, or the year alone; '' when not known
 }
 // 热点 (server/report/hot.ts).
 export type HotKind = 'book' | 'movie';
@@ -111,6 +121,7 @@ export interface ListItem {
   pages?: PageOf[];                  // the pages built out of it (server/content/destinations.ts)
   hit?: boolean;                     // a search result: the snippet is the text around a term
   douban?: EntrySubject;             // the 豆瓣 book or film its link is (server/content/subjects.ts)
+  off_field?: number | null;         // 按领域筛: 1/2 folded, 3 kept by the reader (server/content/field.ts)
 }
 // mine: the reader's own mark on 豆瓣 (读过, 想看 …), from their interests feed.
 export interface EntrySubject { kind: 'book' | 'movie'; subject: string; wished: boolean; mine: string | null }
@@ -190,7 +201,7 @@ export interface Notice {
   hits?: string[];                  // 关注词 found in it
 }
 export interface UpdateInfo { current: string; latest: string | null; newer: boolean; url: string; error?: string }
-export interface NoticesPage { items: Notice[]; kinds: Count[]; past: number; online: number; replayable?: number; wanted?: number; reading: number; stalled: boolean }
+export interface NoticesPage { items: Notice[]; kinds: Count[]; past: number; online: number; replayable?: number; wanted?: number; offField?: number; reading: number; stalled: boolean }
 // sorting: books whose 类型 and 主题 the AI is still working out; dating: books whose date is being looked up on 豆瓣.
 
 export class ApiError extends Error {}
@@ -209,7 +220,7 @@ async function call<T>(method: string, path: string, body?: unknown, raw = false
 }
 
 export interface Scope { view?: View; layout?: Layout; feed?: number; category?: number; tag?: string; filter: 'all' | 'unread' | 'starred'; q?: string;
-  snippet?: 'long'; since?: number; kept?: 'starred' | 'archived' }
+  snippet?: 'long'; since?: number; kept?: 'starred' | 'archived'; watch?: 1 }
 
 const qs = (o: Record<string, unknown>): string =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== '' && v !== null).map(([k, v]) => [k, String(v)])).toString();
@@ -240,6 +251,7 @@ export const api = {
   addFeed: (f: { url: string; title?: string; category_id?: number | null; view?: View }) => call<{ id: number; fetch: { ok: boolean; added: number; error?: string } }>('POST', '/api/feeds', f),
   updateFeed: (id: number, patch: Partial<Feed>) => call('PATCH', `/api/feeds/${id}`, patch),
   deleteFeed: (id: number) => call('DELETE', `/api/feeds/${id}`),
+  staleFeeds: () => call<{ feeds: StaleFeed[] }>('GET', '/api/feeds/stale'),
   refreshFeed: (id: number) => call<{ ok: boolean; added: number; error?: string }>('POST', `/api/feeds/${id}/refresh`),
   refreshAll: () => call('POST', '/api/refresh'),
   addCategory: (name: string) => call<{ id: number }>('POST', '/api/categories', { name }),
@@ -281,9 +293,10 @@ export const api = {
     call<NoticesPage>('GET', `/api/notices?kind=${encodeURIComponent(q.kind)}&past=${q.past ? 1 : 0}&online=${q.online ? 1 : 0}&replayable=${q.replayable ? 1 : 0}&wanted=${q.wanted ? 1 : 0}`),
   wantNotice: (n: Pick<Notice, 'name' | 'date'> & { key: string }, want: boolean) =>
     call<{ ok: boolean; wanted: boolean }>('POST', '/api/notices/want', { key: n.key, name: n.name, date: n.date, want }),
-  bookDetails: (b: Pick<ListedBook, 'title' | 'isbn'>) =>
-    call<Partial<Pick<ListedBook, 'cover' | 'date' | 'authors' | 'publisher' | 'subject'>> & { fetched?: boolean; error?: string }>('GET', `/api/books/details?title=${encodeURIComponent(b.title)}&isbn=${encodeURIComponent(b.isbn)}`),
-  wish: (b: Pick<ListedBook, 'title' | 'isbn' | 'subject'>) => call<{ ok: boolean; subject: string; synced: boolean }>('POST', '/api/books/wish', { title: b.title, isbn: b.isbn, subject: b.subject }),
+  bookDetails: (b: Pick<ListedBook, 'title' | 'isbn'> & { authors?: string }) =>
+    call<Partial<Pick<ListedBook, 'cover' | 'date' | 'authors' | 'publisher' | 'subject'>> & { fetched?: boolean; error?: string }>('GET', `/api/books/details?title=${encodeURIComponent(b.title)}&isbn=${encodeURIComponent(b.isbn)}&authors=${encodeURIComponent((b.authors ?? '').slice(0, 200))}`),
+  wish: (b: Pick<ListedBook, 'title' | 'isbn' | 'subject'> & { authors?: string }) => call<{ ok: boolean; subject: string; synced: boolean }>('POST', '/api/books/wish', { title: b.title, isbn: b.isbn, subject: b.subject, authors: b.authors ?? '' }),
+  keepField: (id: number) => call<{ ok: boolean }>('POST', `/api/entries/${id}/keep-field`),
   logout: () => call<{ ok: boolean }>('POST', '/api/logout'),
-  saveSettings: (b: { settings?: Partial<Settings>; aiApiKey?: string; embeddingApiKey?: string; apiPassword?: string; apiUser?: string }) => call('PUT', '/api/settings', b),
+  saveSettings: (b: { settings?: Partial<Settings>; aiApiKey?: string; embeddingApiKey?: string; apiPassword?: string; apiUser?: string; wechat2rssToken?: string }) => call('PUT', '/api/settings', b),
 };

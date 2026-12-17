@@ -17,6 +17,7 @@ export interface Scope {
   snippet?: 'long';    // 动态 shows the whole post and its pictures
   since?: number;      // published at or after (a search's 近一周/近一月/近一年)
   kept?: 'starred' | 'archived';   // a search among 收藏 or what went to Obsidian (已存档)
+  watch?: readonly string[];       // only titles with one of these 关注词 (none given: nothing)
 }
 
 // Douban 「读过 / 想看 …」 marks live in 书影音标记. Lists spanning many feeds leave them out, and
@@ -50,6 +51,14 @@ export function scopeWhere(scope: Scope, ftsJoined = false): { sql: string; args
   if (scope.filter === 'starred' || scope.kept === 'starred') where.push('e.is_starred = 1');
   if (scope.kept === 'archived') where.push("e.id IN (SELECT entry_id FROM tag WHERE source = 'clip')");
   if (scope.since) { where.push('e.published >= ?'); args.push(scope.since); }
+  if (scope.watch) {
+    const words = scope.watch.map((w) => w.toLowerCase()).filter(Boolean);
+    if (!words.length) where.push('0');
+    else {
+      where.push(`(${words.map(() => "instr(lower(e.title || char(10) || COALESCE(e.title_zh, '')), ?) > 0").join(' OR ')})`);
+      args.push(...words);
+    }
+  }
   const p = searchOf(scope);
   if (p) {
     // Every term must be there: the long ones through the index, the short ones in the text.
@@ -64,6 +73,7 @@ export interface ListItem {
   published: number; is_read: number; is_starred: number; thumbnail: string | null; enclosures: string | null;
   snippet: string; has_summary: number; is_mark: number; images?: string[];
   hit?: boolean;       // a search result whose snippet is the text around what was searched for
+  off_field: number | null;   // 按领域筛: 1/2 folded, 3 kept by the reader (content/field.ts)
 }
 
 export interface Cursor { published: number; id: number }
@@ -93,7 +103,7 @@ export function postImages(html: string): string[] {
 }
 
 const itemColumns = (long: boolean): string => `e.id, e.feed_id, e.title, e.title_zh, e.author, e.link, e.published, e.is_read, e.is_starred,
-      e.thumbnail, e.enclosures, e.ai_summary IS NOT NULL AS has_summary, (${MARK_WHERE}) AS is_mark,
+      e.thumbnail, e.enclosures, e.ai_summary IS NOT NULL AS has_summary, (${MARK_WHERE}) AS is_mark, e.off_field,
       ${long ? `substr(COALESCE(e.content, ''), 1, 20000)` : `substr(COALESCE(e.ai_summary, e.content, ''), 1, 1500)`} AS raw`;
 
 const toItems = (rows: (ListItem & { raw: string })[], long: boolean): ListItem[] => rows.map(({ raw, ...r }) => (long

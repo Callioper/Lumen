@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { items, hasMore, loading, selectedId, open, loadMore, feedsById, selection, tab, app, prefs, setPrefs,
   reloadList, markAllRead, newCount, query, toggleStar, isMarks, isReports, isBooks, isHot, isTocs, isNotices, isHome, layout, defaultLayout, setLayout, markItemsRead,
-  scrollRead, setScrollRead, markIdsRead, markAboveRead, markBelowRead, markOlderThan, scope, notify, recAvailable, sortMode, setSortMode, recMeta, setSearchOrder, searchSince, searchKept, type SearchSince } from '../store.ts';
+  scrollRead, setScrollRead, markIdsRead, markAboveRead, markBelowRead, markOlderThan, scope, notify, recAvailable, watchOnly, watchWords, sortMode, setSortMode, recMeta, setSearchOrder, searchSince, searchKept, type SearchSince } from '../store.ts';
 import { LAYOUTS, WIDE_LAYOUTS, groupByDay, groupDigest, layoutLabel, type DigestBlock } from '../layout.ts';
 import { MarksList } from './Marks.tsx';
 import { ReportsView } from './Reports.tsx';
@@ -11,6 +11,7 @@ import { TocsView, NoticesView } from './Journals.tsx';
 import { api, type ListItem, type Layout } from '../api.ts';
 import { PageTags } from './PageTags.tsx';
 import { HomeView } from './Home.tsx';
+import { WithFolds, watched } from './FieldFold.tsx';
 import { Icon, FeedIcon } from './Icon.tsx';
 import { SubjectWish } from './SubjectWish.tsx';
 import { ago, proxiedCover, cx, safeLink } from '../util.ts';
@@ -41,12 +42,14 @@ const searchTerms = (q: string): string[] =>
   [...new Set([...q.matchAll(/"([^"]+)"|“([^”]+)”|(\S+)/g)].map((m) => (m[1] ?? m[2] ?? m[3]).trim().toLowerCase()).filter(Boolean))];
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Text with the searched terms marked; plain text when nothing is searched.
-function Marked({ text }: { text: string }) {
+// Text with the searched terms marked; in a title (watch), the 关注词 too, in their own colour.
+function Marked({ text, watch = false }: { text: string; watch?: boolean }) {
   const terms = query.value ? searchTerms(query.value) : [];
-  if (!terms.length || !text) return <>{text}</>;
-  const re = new RegExp(`(${terms.map(escapeRe).join('|')})`, 'gi');
-  return <>{text.split(re).map((part, i) => (i % 2 ? <mark key={i} class="hit">{part}</mark> : part))}</>;
+  const words = watch ? watchWords.value.map((w) => w.toLowerCase()).filter(Boolean) : [];
+  if ((!terms.length && !words.length) || !text) return <>{text}</>;
+  const re = new RegExp(`(${[...terms, ...words].map(escapeRe).join('|')})`, 'gi');
+  return <>{text.split(re).map((part, i) => (i % 2
+    ? <mark key={i} class={terms.includes(part.toLowerCase()) ? 'hit' : 'watch'}>{part}</mark> : part))}</>;
 }
 
 function SearchOrderToggle() {
@@ -188,7 +191,7 @@ const AiMark = ({ it }: { it: ListItem }) => (it.has_summary && !it.hit ? <Icon 
 function Row({ it }: { it: ListItem }) {
   const f = feedsById.value.get(it.feed_id);
   return (
-    <article class={cx('row', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread')}
+    <article class={cx('row', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread', watched(it) && 'watch-hit')}
       {...itemHandlers(it)} data-id={it.id} data-read-ids={readIds([it])}>
       <div class="row-meta">
         {f && <FeedIcon id={f.id} title={f.title} size={14} />}
@@ -202,7 +205,7 @@ function Row({ it }: { it: ListItem }) {
       </div>
       <div class="row-body">
         <div class="row-text">
-          <h3 class="row-title"><Marked text={it.title_zh || it.title} /><OrigTitle it={it} /></h3>
+          <h3 class="row-title"><Marked text={it.title_zh || it.title} watch /><OrigTitle it={it} /></h3>
           <p class="row-snippet">
             <AiMark it={it} />
             <Marked text={it.snippet} />
@@ -279,7 +282,7 @@ function Tile({ it }: { it: ListItem }) {
         {it.douban && <SubjectWish s={it.douban} class="tile-wish" />}
       </div>
       <figcaption>
-        <span class="tile-title"><Marked text={it.title_zh || it.title} /><OrigTitle it={it} /></span>
+        <span class="tile-title"><Marked text={it.title_zh || it.title} watch /><OrigTitle it={it} /></span>
         <span class="tile-meta"><AiMark it={it} />{f?.title} · {ago(it.published)} <RecTag it={it} /> <PageTags pages={it.pages} /></span>
       </figcaption>
     </figure>
@@ -290,7 +293,7 @@ function Tile({ it }: { it: ListItem }) {
 function Card({ it }: { it: ListItem }) {
   const f = feedsById.value.get(it.feed_id);
   return (
-    <article class={cx('card', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread')} {...itemHandlers(it)} data-id={it.id} data-read-ids={readIds([it])}>
+    <article class={cx('card', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread', watched(it) && 'watch-hit')} {...itemHandlers(it)} data-id={it.id} data-read-ids={readIds([it])}>
       {it.thumbnail
         ? <img class="card-cover" src={proxiedCover(it.thumbnail, 480)} alt="" loading="lazy" onError={(e) => { (e.currentTarget as HTMLImageElement).remove(); }} />
         : null}
@@ -305,7 +308,7 @@ function Card({ it }: { it: ListItem }) {
           <ReadAbove it={it} />
           <StarToggle it={it} />
         </div>
-        <h3 class="card-title"><Marked text={it.title_zh || it.title} /><OrigTitle it={it} /></h3>
+        <h3 class="card-title"><Marked text={it.title_zh || it.title} watch /><OrigTitle it={it} /></h3>
         <p class="card-snippet"><AiMark it={it} /><Marked text={it.snippet} /></p>
       </div>
     </article>
@@ -323,8 +326,8 @@ function Line({ it, oneFeed }: { it: ListItem; oneFeed: boolean }) {
   const f = feedsById.value.get(it.feed_id);
   return (
     <div data-id={it.id} data-read-ids={readIds([it])} {...itemHandlers(it)}
-      class={cx('line', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread')}>
-      <span class="line-title" title={it.title_zh && it.title_zh !== it.title ? it.title : undefined}><Marked text={it.title_zh || it.title} /></span>
+      class={cx('line', it.id === selectedId.value && 'selected', it.is_read ? 'read' : 'unread', watched(it) && 'watch-hit')}>
+      <span class="line-title" title={it.title_zh && it.title_zh !== it.title ? it.title : undefined}><Marked text={it.title_zh || it.title} watch /></span>
       <PageTags pages={it.pages} />
       {!oneFeed && <span class="line-feed">{f?.title}</span>}
       <StarToggle it={it} size={11} />
@@ -347,7 +350,7 @@ function CompactList({ list }: { list: ListItem[] }) {
               <span class="day-count">{g.items.length} 条{unread ? ` · ${unread} 未读` : ''}</span>
               {unread > 0 && <button class="link day-read" onClick={() => void markItemsRead(g.items)}>本组已读</button>}
             </header>
-            {g.items.map((it) => <Line key={it.id} it={it} oneFeed={oneFeed} />)}
+            <WithFolds list={g.items} render={(it) => <Line key={it.id} it={it} oneFeed={oneFeed} />} />
           </section>
         );
       })}
@@ -620,6 +623,11 @@ function Entries() {
               <button class={cx(!unreadOnly && 'on')} onClick={() => { setPrefs({ unreadOnly: false }); void reloadList(); }}>全部</button>
             </div>
           )}
+          {!query.value && watchWords.value.length > 0 && (
+            <button class={cx('chip', 'watch-toggle', watchOnly.value && 'on')} aria-pressed={watchOnly.value}
+              title={`只看标题里有关注词的：${watchWords.value.join('、')}`}
+              onClick={() => { watchOnly.value = !watchOnly.value; void reloadList(); }}>关注</button>
+          )}
           {recAvailable.value && <SortToggle />}
           <LayoutPicker />
           <MarkReadMenu noneLoaded={!list.some((i) => !i.is_read)} />
@@ -637,15 +645,15 @@ function Entries() {
 
       <div class="list-scroll" ref={scroller}>
         {mode === 'masonry' ? <div class="tiles">{list.map((it) => <Tile key={it.id} it={it} />)}</div>
-          : mode === 'cards' ? <div class="cards">{list.map((it) => <Card key={it.id} it={it} />)}</div>
+          : mode === 'cards' ? <div class="cards"><WithFolds list={list} render={(it) => <Card key={it.id} it={it} />} /></div>
           : mode === 'compact' ? <CompactList list={list} />
           : mode === 'digest' ? <DigestList list={list} />
           : mode === 'social' ? list.map((it) => <Post key={it.id} it={it} />)
-          : list.map((it) => <Row key={it.id} it={it} />)}
+          : <WithFolds list={list} render={(it) => <Row key={it.id} it={it} />} />}
         {!loading.value && list.length === 0 && (
           <div class="empty">
             <Icon name="checks" size={28} />
-            <p>{query.value ? '没有匹配的文章' : unreadOnly && !isStarred ? '全部读完了' : '这里还没有内容'}</p>
+            <p>{query.value ? '没有匹配的文章' : watchOnly.value ? '没有标题带关注词的文章' : unreadOnly && !isStarred ? '全部读完了' : '这里还没有内容'}</p>
             {unreadOnly && !isStarred && !query.value && <button class="link" onClick={() => { setPrefs({ unreadOnly: false }); void reloadList(); }}>查看已读文章</button>}
           </div>
         )}

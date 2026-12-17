@@ -229,11 +229,12 @@ export class Translator {
     this.busy = true;
     try {
       const since = (Math.floor(Date.now() / 1000) - BACKFILL_DAYS * 86400) * 1_000_000;
-      // The recent and the unread, each found by its own index: as one OR the query read the whole table
-      // every PUMP_MS once nothing was left to translate (everything read, the last days done).
+      // The recent and the unread not looked at yet, from the index of those (db.ts entry_tr_pending).
+      // tr_state and ai_state sit after the content in each row, so reading them off the table walked
+      // every recent article's whole text every PUMP_MS: 12 s of 10 minutes, a second at a time (2026-12-03).
       const rows = this.db.prepare(`SELECT id, title, title_zh, content, content_full FROM entry
-        WHERE id IN (SELECT id FROM entry WHERE id >= ? UNION SELECT id FROM entry WHERE is_read = 0)
-          AND tr_state IS NULL AND ai_state NOT IN (1, 5) ORDER BY id DESC LIMIT ?`).all(since, SCAN_LIMIT) as unknown as Row[];
+        WHERE id IN (SELECT id FROM entry INDEXED BY entry_tr_pending WHERE tr_state IS NULL AND ai_state NOT IN (1, 5) AND (id >= ? OR is_read = 0))
+        ORDER BY id DESC LIMIT ?`).all(since, SCAN_LIMIT) as unknown as Row[];
       // Every Chinese entry in the batch is settled at once, so a long translation does not hold them up.
       let next: number | undefined;
       for (const r of rows) {

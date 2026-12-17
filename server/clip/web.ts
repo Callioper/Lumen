@@ -42,7 +42,7 @@ export function parsePublished(s: string | undefined): number | null {
   return Number.isNaN(utc) ? null : Math.floor(utc / 1000);
 }
 
-function ensureCategory(db: DB): number {
+export function ensureCategory(db: DB): number {
   db.prepare('INSERT OR IGNORE INTO category (name, sort) VALUES (?, 999)').run(WEB_CATEGORY);
   return (db.prepare('SELECT id FROM category WHERE name = ?').get(WEB_CATEGORY) as { id: number }).id;
 }

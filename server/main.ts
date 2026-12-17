@@ -154,8 +154,8 @@ function main(): void {
   const firstNaming = setTimeout(runNaming, 60_000);
   const prune = (): void => {
     try {
-      const n = pruneOld(db, settings, bookPostIds(db));
-      if (n) { log.info(`[retention] 清理 ${n} 篇过期文章`); embedder.index.reset(); }
+      const removed = pruneOld(db, settings, bookPostIds(db));
+      if (removed.length) { log.info(`[retention] 清理 ${removed.length} 篇过期文章`); embedder.index.remove(removed); }
       const freed = compactIfWasteful(db);
       if (freed) log.info(`[retention] 压缩数据库，释放 ${Math.round(freed / 1e6)} MB`);
       const images = pruneImageCache();

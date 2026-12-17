@@ -1,7 +1,8 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { isReports } from '../store.ts';
-import type { ReportPaper, ReportKind, PapersReport, DailyReport, WeeklyReport, DailyItem, AnyReport } from '../api.ts';
+import { isReports, open, notify } from '../store.ts';
+import { api } from '../api.ts';
+import type { ReportPaper, ReportKind, PapersReport, DailyReport, WeeklyReport, WeeklyBooks, DailyItem, AnyReport } from '../api.ts';
 import { JOURNAL_PREVIEW, reportKind, reportPeriod, rowsOfKind, current, reportLoading, regenerating, selectedKey,
   openJournals, toggleJournal, pickKey, groupKey, journalKey, threadKey, loadReports, showReport, openPaper, regenerate } from '../reports.ts';
 import { Icon } from './Icon.tsx';
@@ -194,6 +195,7 @@ function WeeklyBody({ r }: { r: WeeklyReport }) {
           </div>
         </section>
       )}
+      {r.books && r.books.total > 0 && <WeekBooks b={r.books} />}
       <section class="report-block" id="rs-stats">
         <h2 class="block-title">本周阅读</h2>
         <div class="week-stats">
@@ -205,6 +207,38 @@ function WeeklyBody({ r }: { r: WeeklyReport }) {
         {s.topFeeds.length > 0 && <p class="topic-summary">最常打开：{s.topFeeds.map((f) => `${f.feed}（${f.opened}）`).join('、')}</p>}
       </section>
     </div>
+  );
+}
+
+// The post a book came from, opened over the report.
+const openPost = (id: number): void => {
+  void api.entry(id).then((it) => open(it, { listScope: 'link', sortMode: 'latest', position: -1 }), (e: Error) => notify(e.message, true));
+};
+
+function WeekBooks({ b }: { b: WeeklyBooks }) {
+  const owned = b.inZotero ?? 0;
+  return (
+    <section class="report-block" id="rs-books">
+      <h2 class="block-title">本周新书<small>{b.posts} 篇书单／书讯</small></h2>
+      <div class="week-stats">
+        <div><b>{b.total}</b><span>列出</span></div>
+        <div><b>{b.inZotero === null ? '—' : owned}</b><span>已在 Zotero</span></div>
+        <div><b>{b.wished}</b><span>标了想读</span></div>
+        <div><b>{b.inZotero === null ? '—' : b.total - owned}</b><span>还不在库里</span></div>
+      </div>
+      {b.kinds.length > 0 && <p class="topic-summary">分类：{b.kinds.map((k) => `${k.label} ${k.n}`).join('、')}</p>}
+      {b.feeds.length > 0 && <p class="topic-summary">来源：{b.feeds.map((f) => `${f.feed}（${f.n}）`).join('、')}</p>}
+      {b.picks.length > 0 && (
+        <ol class="week-books">
+          {b.picks.map((p) => (
+            <li key={`${p.id}-${p.title}`}>
+              <button class="link" onClick={() => openPost(p.id)}>《{p.title}》</button>
+              <small>{[p.authors, p.publisher, p.date].filter(Boolean).join(' · ')}{p.posts > 1 ? `　${p.posts} 篇推荐` : ''}</small>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -264,6 +298,7 @@ function tocOf(r: AnyReport): { id: string; label: string; n?: number }[] {
   if (r.kind === 'weekly') {
     r.threads.forEach((t, i) => out.push({ id: `rs-g${i}`, label: t.name, n: t.items.length }));
     if (hasHot(r)) out.push({ id: 'rs-hot', label: '书影榜' });
+    if (r.books && r.books.total > 0) out.push({ id: 'rs-books', label: '本周新书', n: r.books.total });
     out.push({ id: 'rs-stats', label: '本周阅读' });
     return out;
   }

@@ -20,7 +20,9 @@ export interface Settings {
   wechat2rssBase: string;        // the reader's wechat2rss server, for WeChat links; '' = none
   wechat2rssLan: string;         // the same server on the home network, tried first for its feeds; '' = none
   muteWords: string[];           // 屏蔽词: entries whose title has one come in read (content/mute.ts)
-  noticeWords: string[];         // 关注词: 学术动态 that have one are marked out (content/notices.ts)
+  noticeWords: string[];         // 关注词: 学术动态 and articles that have one are marked out (content/notices.ts, content/field.ts)
+  fieldTags: string[];           // 我的学科: AI tags (no prefix) kept in feeds marked 按领域筛 (content/field.ts)
+  fieldOffWords: string[];       // 排除词: a title with one is folded in those feeds, unless it has a 关注词
   zoteroDb: string;              // '' = where Zotero keeps it by default (~/Zotero/zotero.sqlite)
   ocrPython: string;             // the Python the OCR engine runs on; '' = no OCR
   ocrEngine: string;             // the folder holding that engine's `ocr` module (scripts/ocr_images.py)
@@ -113,7 +115,7 @@ export function mergeSettings(cur: Settings, patch: unknown): Settings | string 
   if (typeof embedding === 'string') return embedding;
   const translate = mergeSection(cur.translate, p.translate, 'translate');
   if (typeof translate === 'string') return translate;
-  const next: Settings = { ...top, muteWords: normalizeMuteWords(top.muteWords), noticeWords: normalizeMuteWords(top.noticeWords), ai, retention, clip, embedding, translate, host: cur.host, port: cur.port };
+  const next: Settings = { ...top, muteWords: normalizeMuteWords(top.muteWords), noticeWords: normalizeMuteWords(top.noticeWords), fieldTags: normalizeMuteWords(top.fieldTags), fieldOffWords: normalizeMuteWords(top.fieldOffWords), ai, retention, clip, embedding, translate, host: cur.host, port: cur.port };
   if (next.proxy && !isHttpUrl(next.proxy)) return 'proxy 应为 http(s) 地址或留空';
   if (!isHttpUrl(next.rsshubBase)) return 'rsshubBase 应为 http(s) 地址';
   if (next.wechat2rssBase && !isHttpUrl(next.wechat2rssBase)) return 'wechat2rssBase 应为 http(s) 地址或留空';
@@ -140,6 +142,7 @@ export interface Secrets {
   embeddingApiKey: string;
   apiUser: string;               // GReader ClientLogin, and the web login (server/auth.ts)
   apiPassword: string;           // a scrypt hash (server/auth.ts); plain text in files from before, hashed at start
+  wechat2rssToken: string;       // the wechat2rss server's RSS_TOKEN: lets a pasted article subscribe its account there too; '' = none
 }
 
 const DEFAULTS: Settings = {
@@ -157,6 +160,8 @@ const DEFAULTS: Settings = {
   wechat2rssLan: '',
   muteWords: [],
   noticeWords: [],
+  fieldTags: ['文学理论', '比较文学', '哲学', '科幻研究', '媒介研究', '书评', '艺术'],
+  fieldOffWords: [],
   zoteroDb: '',
   ocrPython: '',
   ocrEngine: '',
@@ -224,11 +229,12 @@ export function loadSecrets(): Secrets {
     embeddingApiKey: process.env.LUMEN_EMBEDDING_KEY ?? s.embeddingApiKey ?? '',
     apiUser: s.apiUser ?? 'lumen',
     apiPassword: process.env.LUMEN_API_PASSWORD ?? s.apiPassword ?? '',
+    wechat2rssToken: process.env.LUMEN_WECHAT2RSS_TOKEN ?? s.wechat2rssToken ?? '',
   };
 }
 
 // A value given by the environment stays out of the file: what was on disk is kept in its place.
-const SECRET_ENV = { aiApiKey: 'LUMEN_AI_KEY', embeddingApiKey: 'LUMEN_EMBEDDING_KEY', apiPassword: 'LUMEN_API_PASSWORD' } as const;
+const SECRET_ENV = { aiApiKey: 'LUMEN_AI_KEY', embeddingApiKey: 'LUMEN_EMBEDDING_KEY', apiPassword: 'LUMEN_API_PASSWORD', wechat2rssToken: 'LUMEN_WECHAT2RSS_TOKEN' } as const;
 
 export function saveSecrets(next: Secrets): void {
   const disk = readJson<Partial<Secrets>>(SECRETS_FILE);

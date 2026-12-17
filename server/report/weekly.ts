@@ -2,6 +2,7 @@
 // group names and summaries, not over the articles again), and what the reader did that week.
 import type { DB } from '../db.ts';
 import type { HotPick } from './hot.ts';
+import type { WeeklyBooks } from './books.ts';
 import type { Period } from './collect.ts';
 import type { DailyItem, DailyReport } from './daily.ts';
 import type { Voice, Written, WriteItem } from './write.ts';
@@ -36,6 +37,7 @@ export interface WeeklyReport {
   stats: WeeklyStats;
   total: number;             // items across the threads
   hot?: { book: HotPick[]; movie: HotPick[] };   // 本周友邻热点 (from 2026-10-23 on)
+  books?: WeeklyBooks;       // 本周新书 (from 2026-11-18 on)
 }
 
 export const WEEKLY_VOICE: Voice = {
@@ -59,7 +61,7 @@ export function weeklyInput(dailies: DailyReport[]): { lines: WriteItem[]; refs:
   return { lines, refs };
 }
 
-export function assembleWeekly(p: Period & { period: string }, dailies: DailyReport[], written: Written, stats: WeeklyStats, hot?: WeeklyReport['hot']): WeeklyReport {
+export function assembleWeekly(p: Period & { period: string }, dailies: DailyReport[], written: Written, stats: WeeklyStats, hot?: WeeklyReport['hot'], books?: WeeklyBooks): WeeklyReport {
   const { refs } = weeklyInput(dailies);
   const byDay = new Map(dailies.map((d) => [d.period, d]));
   const threads = written.groups.map((g): WeeklyThread => {
@@ -72,7 +74,7 @@ export function assembleWeekly(p: Period & { period: string }, dailies: DailyRep
       more: Math.max(0, items.length - THREAD_ITEMS) };
   });
   return { kind: 'weekly', period: p.period, from: p.from, to: p.to, overview: written.overview, threads,
-    dailies: dailies.map((d) => d.period), stats, total: threads.reduce((n, t) => n + t.items.length + t.more, 0), hot };
+    dailies: dailies.map((d) => d.period), stats, total: threads.reduce((n, t) => n + t.items.length + t.more, 0), hot, ...(books && { books }) };
 }
 
 // From what the reader did, not from is_read: marking a list read sets thousands of those a day.

@@ -129,3 +129,18 @@ test('a 豆瓣 书评\'s book joins 新书 only once it is known to have come ou
   assert.ok(!titles(r).includes('老书') && !titles(r).includes('不知何时的书'));
   assert.ok(r.undated.some((b) => b.title === '不知何时的书'), 'looked up meanwhile');
 });
+
+test('新书 takes in a post that comes in later, and a full text fetched after it, without listing a book twice', () => {
+  const db = setup();
+  newBooks(db, q);                                                  // the whole table scanned once
+  const id = Date.now() * 1000;                                     // ids follow insertion time (newEntryId)
+  db.prepare('INSERT INTO entry (id, feed_id, guid, title, content, published, is_read) VALUES (?, 1, ?, ?, ?, ?, 0)')
+    .run(id, 'g3', '书讯三', card('后来的书', '', '9787000000059'), 3000);
+  assert.deepEqual(titles(newBooks(db, q)).filter((t) => t === '后来的书'), ['后来的书']);
+  db.prepare('UPDATE entry SET content_full = ? WHERE id = ?').run(card('后来的书', '', '9787000000059') + card('全文里的书', '', '9787000000066'), id);
+  db.prepare('INSERT INTO entry (id, feed_id, guid, title, content, published, is_read) VALUES (?, 1, ?, ?, ?, ?, 0)')
+    .run(id + 1, 'g4', '闲话', '<p>无书</p>', 3001);                // something new comes in, so the list looks again
+  const after = titles(newBooks(db, q));
+  assert.ok(after.includes('全文里的书'));
+  assert.equal(after.filter((t) => t === '后来的书').length, 1);
+});

@@ -52,7 +52,7 @@ test('sessions are kept by hash, run out, and all end together', () => {
 
 function site(remote: string, enabled = true) {
   const db = openDb(':memory:');
-  const secrets: Secrets = { aiApiKey: '', embeddingApiKey: '', apiUser: 'lumen', apiPassword: hashPassword('pw') };
+  const secrets: Secrets = { aiApiKey: '', embeddingApiKey: '', apiUser: 'lumen', apiPassword: hashPassword('pw'), wechat2rssToken: '' };
   const gate = new FailGate();
   const app = new Hono();
   const remoteOf = (): string => remote;

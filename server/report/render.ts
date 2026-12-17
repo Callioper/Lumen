@@ -3,6 +3,7 @@ import type { PaperItem } from './collect.ts';
 import type { InLibrary } from './zotero.ts';
 import type { DailyItem, DailyReport } from './daily.ts';
 import type { WeeklyReport } from './weekly.ts';
+import type { WeeklyBooks } from './books.ts';
 
 export interface PaperGroup { name: string; summary: string; items: PaperItem[] }
 export interface PapersReport {
@@ -133,6 +134,22 @@ export function renderDaily(r: DailyReport, port: number): string {
 
 const shortDay = (period: string): string => { const [, m, d] = period.split('-'); return `${Number(m)}月${Number(d)}日`; };
 
+function weekBooks(b: WeeklyBooks, port: number): string[] {
+  const owned = b.inZotero ?? 0;
+  const out = ['## 本周新书', '', `- ${b.posts} 篇书单／书讯列出 ${b.total} 本；${b.inZotero === null ? '' : `已在 Zotero ${owned} 本，`}标了想读 ${b.wished} 本`];
+  if (b.kinds.length) out.push(`- 分类：${b.kinds.map((k) => `${k.label} ${k.n}`).join('、')}`);
+  if (b.feeds.length) out.push(`- 来源：${b.feeds.map((f) => `${f.feed}（${f.n}）`).join('、')}`);
+  if (b.picks.length) {
+    out.push('', `**${b.inZotero === null ? '值得留意的' : '还不在库里的'}**${b.total - owned > b.picks.length ? `（按出版时间取前 ${b.picks.length} 本）` : ''}`, '');
+    for (const p of b.picks) {
+      const meta = [p.authors, p.publisher, p.date].filter(Boolean).map(oneLine).join(' · ');
+      out.push(`- [《${linkText(p.title)}》](${lumenLink(port, p.id)})${meta ? `　${meta}` : ''}${p.posts > 1 ? `　（${p.posts} 篇推荐）` : ''}`);
+    }
+  }
+  out.push('');
+  return out;
+}
+
 export function renderWeekly(r: WeeklyReport, port: number): string {
   const s = r.stats;
   const out: string[] = ['---', 'tags: [Lumen报告, 周报]', `range: ${day(r.from)} — ${day(r.to - 1)}`, '---', `# 周报（${rangeLabel(r.from, r.to)}）`, ''];
@@ -155,6 +172,7 @@ export function renderWeekly(r: WeeklyReport, port: number): string {
       out.push('');
     }
   }
+  if (r.books) out.push(...weekBooks(r.books, port));
   out.push('## 本周阅读', '',
     `- 进来 ${s.arrived} 条；读完 ${s.completed} 篇，略读 ${s.skimmed} 篇`,
     `- 本周进来的文章里收藏 ${s.starred} 篇，点喜欢 ${s.liked} 篇`);

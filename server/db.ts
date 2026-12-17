@@ -67,6 +67,12 @@ CREATE INDEX IF NOT EXISTS entry_starred ON entry(is_starred, id DESC);
 CREATE INDEX IF NOT EXISTS entry_ai_queue ON entry(ai_state) WHERE ai_state = 1;
 CREATE INDEX IF NOT EXISTS entry_title_hash ON entry(feed_id, title_hash);
 CREATE INDEX IF NOT EXISTS entry_link ON entry(feed_id, link);
+-- Retention ranks each feed's entries by date: from the table that read every row of a 1 GB file
+-- (0.3 s warm, tens of seconds when it was not in memory, the server held up meanwhile; 2026-12-03).
+CREATE INDEX IF NOT EXISTS entry_feed_pub ON entry(feed_id, published DESC, id DESC, is_starred);
+-- Lookups by title over months of posts (纪要, 学术动态, one's own 豆瓣 marks) read the titles here and
+-- go to the table only for the posts that match.
+CREATE INDEX IF NOT EXISTS entry_pub_title ON entry(published DESC, feed_id, title);
 CREATE TABLE IF NOT EXISTS tag (
   entry_id INTEGER NOT NULL REFERENCES entry(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
@@ -169,6 +175,11 @@ export function openDb(path: string): DB {
   // profileStats' 只标已读没打开 count: without it every read row is fetched past its content
   // to reach read_at, 4–7 s on the main thread per 画像 page load (11-16).
   db.exec('CREATE INDEX IF NOT EXISTS entry_read_at ON entry(is_read, read_at)');
+  // 学术动态's fold is kept until the AI reads something new: asked as count and latest `at` per kind,
+  // on every request, which without this reads each row's JSON (content/notices.ts foldedNotices).
+  db.exec('CREATE INDEX IF NOT EXISTS extract_kind_at ON extract(kind, at)');
+  // The entries the translator has not looked at, asked for every 5 s (ai/translate.ts pump).
+  db.exec('CREATE INDEX IF NOT EXISTS entry_tr_pending ON entry(id DESC, is_read) WHERE tr_state IS NULL AND ai_state NOT IN (1, 5)');
   // 想读 from a 书单 was once kept only by the book's key; every page now reads it by subject.
   db.exec(`INSERT INTO douban_subject (subject, wished_at)
     SELECT subject, MAX(wished_at) FROM douban_book WHERE wished_at IS NOT NULL AND subject IS NOT NULL GROUP BY subject
@@ -205,6 +216,8 @@ const ADDED_COLUMNS: [table: string, column: string, decl: string][] = [
   ['douban_subject', 'page', 'TEXT'],       // the subject page as read (SubjectPage JSON, server/content/douban.ts)
   ['book_kind', 'topic', 'TEXT'],          // 主题 in 豆瓣's tags (bookkinds.ts BOOK_TOPICS); NULL sorted by kind alone
   ['entry', 'knn_checked', 'INTEGER'],      // 1: the old-library tag vote has looked at it (server/rec/tagknn.ts)
+  ['feed', 'field_filter', 'INTEGER NOT NULL DEFAULT 0'],  // 1: 按领域筛, what is outside the reader's field is folded (content/field.ts)
+  ['entry', 'off_field', 'INTEGER'],        // content/field.ts: NULL shown, 1/2 folded, 3 kept by the reader
 ];
 function addMissingColumns(db: DB): void {
   for (const [table, column, decl] of ADDED_COLUMNS) {

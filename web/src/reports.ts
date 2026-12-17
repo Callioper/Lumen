@@ -1,7 +1,7 @@
 // 报告 page state: the list of built reports, the one on screen, and each paper's state now.
 import { signal, computed, batch } from '@preact/signals';
 import { api, type ReportKind, type ReportRow, type AnyReport, type EntryState } from './api.ts';
-import { open, notify, setReportStep } from './store.ts';
+import { open, notify, setReportStep, select, isReports } from './store.ts';
 
 export const REPORT_KINDS: { key: ReportKind; label: string }[] = [
   { key: 'papers', label: '论文周报' },
@@ -62,6 +62,19 @@ export async function showReport(kind: ReportKind, period: string): Promise<void
   } finally {
     reportLoading.value = false;
   }
+}
+
+const KINDS: ReportKind[] = ['daily', 'weekly', 'papers'];
+
+// 「/#report=weekly/2026-W46」 (links from a desktop schedule app) opens that report; the period is kept by loadReports.
+export async function openReportFromHash(): Promise<boolean> {
+  const m = /^#report=(\w+)\/([\w-]+)$/.exec(location.hash);
+  const kind = m?.[1] as ReportKind | undefined;
+  if (!m || !kind || !KINDS.includes(kind)) return false;
+  if (isReports.value) { await showReport(kind, m[2]); return true; }
+  batch(() => { reportKind.value = kind; reportPeriod.value = m[2]; current.value = null; });
+  await select({ kind: 'reports' });
+  return true;
 }
 
 // Opens the newest report of the kind, or keeps the one on screen if it is still listed.

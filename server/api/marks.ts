@@ -4,6 +4,7 @@ import type { DB } from '../db.ts';
 import { tx } from '../db.ts';
 import { plainText } from '../content/sanitize.ts';
 import { wishedSubjects, ownMarks } from '../content/douban.ts';
+import { dateOf } from '../content/books.ts';
 
 // 收藏到 is a subject saved into a 豆列: counted as a mark, it means "keeping this one" (2026-10-22).
 export const MARK_ACTIONS = ['想读', '在读', '读过', '想看', '在看', '看过', '想听', '在听', '听过', '想玩', '在玩', '玩过', '收藏到'] as const;
@@ -30,6 +31,7 @@ export interface MarkGroup {
   cover: string | null; info: string; people: number; unread: number; latest: number; marks: Mark[];
   subject: string | null;   // the 豆瓣 subject id, null for a mark without a subject link
   wished: boolean;          // marked 想读 / 想看 from Lumen
+  pubdate: string;          // a book's 出版年 (「2026年10月」, or the year alone), '' when not known
 }
 
 export function parseMarkTitle(title: string): { who: string; action: string; subject: string; comment: string } | null {
@@ -54,7 +56,7 @@ interface Row { id: number; title: string; content: string; published: number; i
 export function listMarks(db: DB, opts: { unreadOnly: boolean; now?: number }): MarkGroup[] {
   const since = (opts.now ?? Math.floor(Date.now() / 1000)) - MARKS_WINDOW_DAYS * 86400;
   const rows = db.prepare(`SELECT e.id, e.title, substr(COALESCE(e.content, ''), 1, 2000) AS content, e.published, e.is_read, e.link
-    FROM entry e JOIN feed f ON f.id = e.feed_id WHERE ${MARK_WHERE} AND (e.is_read = 0 OR e.published > ?)
+    FROM entry e INDEXED BY entry_pub_title JOIN feed f ON f.id = e.feed_id WHERE ${MARK_WHERE} AND (e.is_read = 0 OR e.published > ?)
     ORDER BY e.published DESC`).all(since) as unknown as Row[];
   const groups = new Map<string, MarkGroup>();
   for (const r of rows) {
@@ -65,7 +67,7 @@ export function listMarks(db: DB, opts: { unreadOnly: boolean; now?: number }): 
     const g = groups.get(key) ?? {
       key, kind: sub ? kindOf(sub[1], sub[2]) : 'other', title: p.subject, url: sub?.[0] ?? null,
       cover: COVER.exec(r.content)?.[1] ?? null, info: subjectInfo(r.content), people: 0, unread: 0, latest: 0, marks: [],
-      subject: sub?.[3] ?? null, wished: false,
+      subject: sub?.[3] ?? null, wished: false, pubdate: '',
     };
     g.marks.push({ id: r.id, who: p.who, action: p.action, comment: fullComment(r.content, p.comment), published: r.published, is_read: r.is_read, link: r.link });
     g.unread += r.is_read ? 0 : 1;
@@ -76,10 +78,32 @@ export function listMarks(db: DB, opts: { unreadOnly: boolean; now?: number }): 
   // Marked on the reader's own 豆瓣 counts too: 想读 is then not offered again.
   const own = ownMarks(db);
   const withWish = [...groups.values()].map((g) => ({ ...g, wished: !!g.subject && (wished.has(g.subject) || own.has(g.subject)) }));
-  const out = mergeEditions(db, withWish).map((g) => ({ ...g, people: new Set(g.marks.map((m) => m.who)).size }));
+  const months = pageMonths(db, withWish.flatMap((g) => (g.kind === 'book' && g.subject ? [g.subject] : [])));
+  const out = mergeEditions(db, withWish).map((g) => ({ ...g, people: new Set(g.marks.map((m) => m.who)).size,
+    pubdate: g.kind !== 'book' ? '' : (g.subject && months.get(g.subject)) || yearOnCard(g.info) }));
   return out.filter((g) => !opts.unreadOnly || g.unread > 0)
     .sort((a, b) => b.people - a.people || b.latest - a.latest).slice(0, MAX_GROUPS);
 }
+
+// When a book came out, which the card prints only as a year between the author and the publisher
+// (「任丽平 / 2026 / 光启书局」), too faint to tell a new book from last year's (2026-11-18). The page
+// fetched ahead (markpages.ts) gives the month; nothing is fetched here.
+function pageMonths(db: DB, subjects: string[]): Map<string, string> {
+  if (!subjects.length) return new Map();
+  const rows = db.prepare(`SELECT subject, page FROM douban_subject WHERE page IS NOT NULL AND subject IN (${subjects.map(() => '?').join(', ')})`)
+    .all(...subjects) as { subject: string; page: string }[];
+  const out = new Map<string, string>();
+  for (const r of rows) {
+    try {
+      const fields = (JSON.parse(r.page) as { fields?: [string, string][] }).fields ?? [];
+      const date = dateOf(fields.find(([k]) => k === '出版年')?.[1] ?? '');
+      if (date) out.set(r.subject, date);
+    } catch { /* a damaged page: the card's year stands */ }
+  }
+  return out;
+}
+// 「任丽平 / 2026 / 光启书局」「郭沫若 / 1982年10月 / 人民文学出版社 · 评分：7.3」
+const yearOnCard = (info: string): string => info.split(/\s*[/·]\s*/).map((s) => dateOf(s)).find(Boolean) ?? '';
 
 // Two editions of one book are one card. Which work a subject belongs to is known only for books
 // whose 其他版本 were looked up (douban_subject.works), so cards join as that fills in; nothing is

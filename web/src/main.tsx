@@ -16,6 +16,7 @@ import { SettingsModal } from './components/Settings.tsx';
 import { TasksPanel } from './components/Tasks.tsx';
 import { cx, safeLink } from './util.ts';
 import { loadWebExtras } from './extras.ts';
+import { openReportFromHash } from './reports.ts';
 import { ImageViewer, ShortcutsPanel, overlayKey, shortcutsOpen } from './components/Overlays.tsx';
 
 effect(() => {
@@ -95,12 +96,13 @@ function onKey(e: KeyboardEvent): void {
 
 function App() {
   useEffect(() => {
-    void refreshState().then(openFromHash);
+    const fromHash = (): void => { void openReportFromHash().then((done) => { if (!done) void openFromHash(); }); };
+    void refreshState().then(fromHash);
     void reloadList();
     connectEvents();
     window.addEventListener('keydown', onKey);
-    window.addEventListener('hashchange', openFromHash);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', openFromHash); };
+    window.addEventListener('hashchange', fromHash);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', fromHash); };
   }, []);
 
   const grid = viewMode.value === 'grid';

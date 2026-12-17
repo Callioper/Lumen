@@ -119,13 +119,39 @@ const tileSized = (u: string | null): string | null => u?.replace('/view/subject
 
 interface Suggestion { title?: string; id?: string; type?: string; pic?: string; year?: string; author_name?: string }
 
-// 豆瓣's title suggestions: the one whose title is the book's (main) title.
-function suggested(items: readonly Suggestion[], title: string): Suggestion | null {
-  const full = normTitle(title), main = normTitle(title.split(/[：:]|——/)[0]);
-  const books = items.filter((i) => (i.type ?? 'b') === 'b' && i.id);
-  return books.find((i) => normTitle(i.title ?? '') === full) ?? books.find((i) => normTitle(i.title ?? '') === main) ?? null;
+// A main title this short is a name or a word many books share (「福柯：广播电台访谈」).
+const SHORT_MAIN = 4;
+const mainTitle = (title: string): string => title.split(/[：:]|——/)[0];
+// What 豆瓣 is searched by: the main title, or the main title and the subtitle up to its first number
+// or bracket when the main title is short, since 「福柯」 alone brings back books about him.
+export function suggestQuery(title: string): string {
+  const main = mainTitle(title).trim();
+  return normTitle(main).length >= SHORT_MAIN || main === title.trim() ? main : title.split(/[\d（(《—–-]/)[0].trim();
 }
-export const pickSuggestion = (items: readonly Suggestion[], title: string): string | null => suggested(items, title)?.id ?? null;
+// 「（法）米歇尔·福柯 著」 and 「[法] 米歇尔·福柯」 are one author; 「古廷(Gary Gutting)」 is another.
+const authorNames = (s: string): string[] => s.split(/[/／,，、;；]|\s{2,}/)
+  .map((a) => a.replace(/[[［(（【][^\]］)）】]{0,12}[\]］)）】]/g, '').replace(/(?:等)?\s*(?:编著|主编|著|编|译|撰|绘)$/, '').replace(/[\s·・.]/g, ''))
+  .filter((a) => a.length >= 2);
+function sameAuthor(a: string, b: string): boolean {
+  const [na, nb] = [authorNames(a), authorNames(b)];
+  return !na.length || !nb.length || na.some((x) => nb.some((y) => x.includes(y) || y.includes(x)));
+}
+// 豆瓣's title suggestions: the one whose title is the book's full title; or its main title, when that
+// is long enough to be the book's own and the author agrees (2026-11-18: 「福柯：广播电台访谈」 was
+// taken for 古廷's 《福柯》, and the one book stood in 新书 twice).
+// A short main title is taken only when both sides name an author and they agree (2026-12-17: 豆瓣 lists
+// 乔秀岩's 《〈论语〉：心之镜》 as 《论语》, the subtitle left out; 古廷's 《福柯》 is still turned away).
+function suggested(items: readonly Suggestion[], title: string, authors = ''): Suggestion | null {
+  const full = normTitle(title), main = normTitle(mainTitle(title));
+  const books = items.filter((i) => (i.type ?? 'b') === 'b' && i.id);
+  const byFull = books.find((i) => normTitle(i.title ?? '') === full);
+  if (byFull) return byFull;
+  const short = main.length < SHORT_MAIN && main !== full;
+  if (short && !authorNames(authors).length) return null;
+  return books.find((i) => normTitle(i.title ?? '') === main && sameAuthor(i.author_name ?? '', authors)
+    && (!short || authorNames(i.author_name ?? '').length > 0)) ?? null;
+}
+export const pickSuggestion = (items: readonly Suggestion[], title: string, authors = ''): string | null => suggested(items, title, authors)?.id ?? null;
 
 // The cover of a subject page, as it offers it to link previews.
 export const ogImageOf = (html: string): string | null =>
@@ -141,15 +167,15 @@ export function subjectDetails(html: string): Details {
   return { cover: ogImageOf(html), date: dateOf(field('出版年')) ?? '', authors: field('作者'), publisher: field('出版社') || field('出品方') };
 }
 
-async function lookUp(b: { isbn: string; title: string }): Promise<{ subject: string | null } & Details> {
+async function lookUp(b: { isbn: string; title: string; authors?: string }): Promise<{ subject: string | null } & Details> {
   if (b.isbn) {
     const r = await get(`https://book.douban.com/isbn/${b.isbn}/`);
     const subject = /book\.douban\.com\/subject\/(\d+)/.exec(r.url)?.[1];
     if (r.ok && subject) return { subject, ...subjectDetails(await r.text()) };
   }
-  const r = await get(`https://book.douban.com/j/subject_suggest?q=${encodeURIComponent(b.title.split(/[：:]|——/)[0])}`, { 'X-Requested-With': 'XMLHttpRequest' });
+  const r = await get(`https://book.douban.com/j/subject_suggest?q=${encodeURIComponent(suggestQuery(b.title))}`, { 'X-Requested-With': 'XMLHttpRequest' });
   if (!r.ok) throw new DoubanError(`豆瓣搜索失败（HTTP ${r.status}）`);
-  const hit = suggested(await r.json() as Suggestion[], b.title);
+  const hit = suggested(await r.json() as Suggestion[], b.title, b.authors);
   return { subject: hit?.id ?? null, cover: tileSized(hit?.pic ?? null), date: hit?.year ? dateOf(hit.year) ?? '' : '', authors: hit?.author_name ?? '', publisher: '' };
 }
 
@@ -162,7 +188,7 @@ function remember(db: DB, b: { isbn: string; title: string }, found: { subject: 
 }
 
 // The subject a book is, looked up once (a miss is retried after a month).
-async function subjectOf(db: DB, b: { isbn: string; title: string; subject?: string | null }): Promise<string | null> {
+async function subjectOf(db: DB, b: { isbn: string; title: string; subject?: string | null; authors?: string }): Promise<string | null> {
   if (b.subject) return b.subject;
   const now = Math.floor(Date.now() / 1000);
   const row = db.prepare('SELECT subject, looked_at FROM douban_book WHERE key = ?').get(bookKey(b)) as { subject: string | null; looked_at: number } | undefined;
@@ -183,7 +209,7 @@ const answered = (row: KeptRow | undefined, now: number): boolean =>
 // Whether detailsFor would ask 豆瓣 for this book now.
 export const needsDetails = (db: DB, b: { isbn: string; title: string }): boolean => !answered(keptRow(db, b), Math.floor(Date.now() / 1000));
 
-export async function detailsFor(db: DB, b: { isbn: string; title: string }): Promise<{ subject: string | null; fetched: boolean } & Details> {
+export async function detailsFor(db: DB, b: { isbn: string; title: string; authors?: string }): Promise<{ subject: string | null; fetched: boolean } & Details> {
   const now = Math.floor(Date.now() / 1000);
   const row = keptRow(db, b);
   if (row && answered(row, now)) return { subject: row.subject, fetched: false, ...detailsOf(row) };
@@ -194,7 +220,7 @@ export async function detailsFor(db: DB, b: { isbn: string; title: string }): Pr
 
 // Mark a book 想读: kept here, and on the reader's 豆瓣 account too where an extra does that
 // (synced says so). The subject is still looked up, so that the mark follows the book across lists.
-export async function markWish(db: DB, b: { isbn: string; title: string; subject?: string | null }): Promise<{ subject: string; synced: boolean }> {
+export async function markWish(db: DB, b: { isbn: string; title: string; subject?: string | null; authors?: string }): Promise<{ subject: string; synced: boolean }> {
   const subject = await subjectOf(db, b);
   if (!subject) throw new DoubanError('豆瓣上没找到这本书');
   if (extras.doubanWish) await extras.doubanWish('book', subject);

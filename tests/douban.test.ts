@@ -4,7 +4,7 @@ import { openDb } from '../server/db.ts';
 import { fillEmptyTitle } from '../server/fetch/ingest.ts';
 import { parseMarkTitle, listMarks, friendsMarks, unreadMarks, markMarksRead } from '../server/api/marks.ts';
 import { parseChart } from '../rsshub/douban-chart.mjs';
-import { parseEditions } from '../server/content/douban.ts';
+import { parseEditions, pickSuggestion, suggestQuery } from '../server/content/douban.ts';
 
 test('an empty-quoted douban title takes the first sentence of the post', () => {
   assert.equal(fillEmptyTitle('松间 : 「」', '今天在河边走了很久也算是一个小小的分水岭。我决定明天继续早起。'), '松间 : 今天在河边走了很久也算是一个小小的分水岭。');
@@ -145,4 +145,53 @@ test('a 想读 made on the other edition still shows on the merged card, and a d
   assert.equal(groups.length, 1);
   assert.equal(groups[0].key, 'book:11');
   assert.equal(groups[0].wished, true);
+});
+
+test('a title found on 豆瓣 by its main title alone must be by the same author: 「福柯：广播电台访谈」 is not 古廷\'s 《福柯》', () => {
+  const items = [
+    { id: '4510478', title: '[法国] 米歇尔·福柯', type: 'b' },
+    { id: '5214612', title: '福柯', year: '2010', author_name: '古廷(Gary Gutting)', type: 'b' },
+  ];
+  // 2026-11-18: the 深港书评 tile was matched to 5214612, so it stood beside the right one (38915050) twice
+  assert.equal(pickSuggestion(items, '福柯：广播电台访谈1961—1983 I', '（法）米歇尔·福柯 著'), null);
+  // with no author known, a two-character main title with a subtitle is not enough either
+  assert.equal(pickSuggestion(items, '福柯：广播电台访谈1961—1983 I'), null);
+  // the full title, whatever the author
+  assert.equal(pickSuggestion([{ id: '38915050', title: '福柯：广播电台访谈1961-1983 I', author_name: '[法] 米歇尔·福柯', type: 'b' }],
+    '福柯：广播电台访谈1961—1983 I', '（法）米歇尔·福柯 著'), '38915050');
+  // a long main title with the same author still matches the book without its subtitle
+  assert.equal(pickSuggestion([{ id: '1', title: '心术与治道', author_name: '洪涛', type: 'b' }], '心术与治道：荀子思想发微', '洪涛 著'), '1');
+  assert.equal(pickSuggestion([{ id: '1', title: '心术与治道', author_name: '洪涛', type: 'b' }], '心术与治道：荀子思想发微', '别人 著'), null);
+});
+
+test('豆瓣 is searched by the main title, or with the subtitle\'s start when the main title is a bare name', () => {
+  assert.equal(suggestQuery('心术与治道：荀子思想发微'), '心术与治道');
+  assert.equal(suggestQuery('福柯：广播电台访谈1961—1983 I'), '福柯：广播电台访谈');
+  assert.equal(suggestQuery('鼠疫'), '鼠疫');
+});
+
+test('a book card says when it came out: the month from its 豆瓣 page when kept, else the year on the card', () => {
+  const db = openDb(':memory:');
+  db.prepare("INSERT INTO feed (id, url, title, view) VALUES (1, 'rsshub://douban/people/1/status', 'a', 'social')").run();
+  const now = 1_800_000_000;
+  const add = db.prepare('INSERT INTO entry (id, feed_id, guid, title, content, published, is_read) VALUES (?, 1, ?, ?, ?, ?, 0)');
+  add.run(1, 'g1', '甲 想读: 《书一》', card(11, '书一'), now - 20);
+  add.run(2, 'g2', '甲 想读: 《书二》', card(22, '书二'), now - 10);
+  // 书一's page was fetched ahead (markpages.ts): its 出版年 gives the month
+  db.prepare('INSERT INTO douban_subject (subject, page) VALUES (?, ?)').run('11', JSON.stringify({ v: 1, title: '书一', fields: [['作者', '某人'], ['出版年', '2026-10']] }));
+  const by = new Map(listMarks(db, { unreadOnly: true, now }).map((g) => [g.title, g.pubdate]));
+  assert.equal(by.get('书一'), '2026年10月');
+  assert.equal(by.get('书二'), '2026年');
+  // a card printing the month: 「郭沫若 / 1982年10月 / 人民文学出版社 · 评分：7.3」
+  add.run(3, 'g3', '甲 想读: 《书三》', card(33, '书三').replace('作者 / 2026 / 某出版社', '某人 / 1982年10月 / 某出版社 · 评分：7.3'), now - 5);
+  assert.equal(listMarks(db, { unreadOnly: true, now }).find((g) => g.title === '书三')?.pubdate, '1982年10月');
+});
+
+test('a short main title is taken when both sides name the same author: 豆瓣 lists 《〈论语〉：心之镜》 as 《论语》', () => {
+  const items = [{ id: '38930469', title: '《论语》', year: '2026', author_name: '[日] 乔秀岩', type: 'b' }];
+  assert.equal(pickSuggestion(items, '〈论语〉：心之镜', '[日]乔秀岩'), '38930469');
+  // no author on our side, or none on 豆瓣's, or another author: still not enough
+  assert.equal(pickSuggestion(items, '〈论语〉：心之镜'), null);
+  assert.equal(pickSuggestion([{ id: '1', title: '论语', type: 'b' }], '〈论语〉：心之镜', '乔秀岩'), null);
+  assert.equal(pickSuggestion(items, '〈论语〉：心之镜', '杨伯峻'), null);
 });

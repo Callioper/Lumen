@@ -76,6 +76,18 @@ test('deleted entries take their vectors with them', async () => {
   assert.equal(e.index.size('m1'), 3);
 });
 
+test('entries pruned by retention leave the index without it being read back', async () => {
+  const db = seed();
+  const e = new Embedder(db, () => settings, () => secrets, fakeEmbed);
+  while (await e.runBatch());
+  const before = e.index.size('m1');
+  db.prepare('DELETE FROM entry WHERE id = 2').run();
+  e.index.remove([2]);
+  assert.equal(e.index.size('m1'), before - 1);
+  assert.equal(e.index.get('m1', 2), undefined);
+  assert.ok(e.index.get('m1', 1));
+});
+
 test('a failed request leaves the queue untouched', async () => {
   const db = seed();
   const e = new Embedder(db, () => settings, () => secrets, async () => { throw new EmbedError('HTTP 429', true); });

@@ -118,6 +118,32 @@ async function openFull(g: MarkGroup): Promise<void> {
 
 interface BoardRow { g: MarkGroup; who: string[]; note: string }
 
+// When a book came out, set apart from 作者 / 年份 / 出版社 so a new book is told at a glance: within
+// FRESH_MONTHS it is marked 新书, within the year it is tinted, older ones stay quiet.
+const FRESH_MONTHS = 3;
+const YEAR_MONTHS = 12;
+function monthsAgo(pubdate: string, now = new Date()): number | null {
+  const m = /^(\d{4})年(?:(\d{1,2})月)?$/.exec(pubdate);
+  if (!m) return null;
+  // A year alone counts from its last month, so this year's book is never called old.
+  const month = m[2] ? +m[2] - 1 : 11;
+  return Math.max(0, now.getFullYear() * 12 + now.getMonth() - (+m[1] * 12 + month));
+}
+// 「2026-10」「2026-10-1」「2026年10月」 on a 豆瓣 page, as the card prints it.
+function pubdateOf(p: { fields: [string, string][] } | null): string {
+  const raw = p?.fields.find(([k]) => k === '出版年')?.[1] ?? '';
+  const m = /^(\d{4})\s*(?:[-./年]\s*(\d{1,2}))?/.exec(raw.trim());
+  return !m ? '' : m[2] && +m[2] >= 1 && +m[2] <= 12 ? `${m[1]}年${+m[2]}月` : `${m[1]}年`;
+}
+function PubBadge({ pubdate }: { pubdate?: string }) {
+  if (!pubdate) return null;
+  const ago = monthsAgo(pubdate);
+  // ago === null: printed some other way (「2026-10-1」 on a page the server did not read); shown as is.
+  const fresh = ago !== null && ago < FRESH_MONTHS;
+  const recent = ago !== null && ago < YEAR_MONTHS;
+  return <span class={cx('pub-badge', fresh ? 'fresh' : recent ? 'recent' : 'old')} title="出版时间">{fresh && <b>新书</b>}{pubdate}出版</span>;
+}
+
 function OverviewCard({ row, open, onToggle }: { row: BoardRow; open: boolean; onToggle: () => void }) {
   const { g, who, note } = row;
   const said = latestSaid(g);
@@ -128,6 +154,7 @@ function OverviewCard({ row, open, onToggle }: { row: BoardRow; open: boolean; o
       {g.cover ? <img src={proxied(g.cover)} alt="" loading="lazy" /> : <span class="ov-nocover">{KIND[g.kind]}</span>}
       <span class="ov-text">
         <span class="ov-title"><Tr text={g.title} /></span>
+        {g.kind === 'book' && <PubBadge pubdate={g.pubdate} />}
         {g.info && <span class="ov-info">{g.info}</span>}
         <span class="ov-who">{who.slice(0, 2).join('、')}{who.length > 2 ? ` 等 ${who.length} 人` : ''} {note}</span>
         {said && <span class="ov-said">{said.who}：<Tr text={said.comment} /></span>}
@@ -162,6 +189,7 @@ function BoardPanel({ g }: { g: MarkGroup }) {
       {g.cover ? <img class="ov-panel-cover" src={proxied(g.cover)} alt="" /> : <div class="ov-panel-cover blank" aria-hidden="true">{KIND[g.kind]}</div>}
       <div class="ov-panel-body">
         <h3>{url ? <a href={url} target="_blank" rel="noopener noreferrer"><Tr text={g.title} /></a> : <Tr text={g.title} />}</h3>
+        {g.kind === 'book' && <p class="ov-panel-pub"><PubBadge pubdate={pubdateOf(p) || g.pubdate} /></p>}
         <p class="bp-line">{lines ? [lines.by, lines.pub].filter(Boolean).join(' · ') : filmLines ? [filmLines.by, filmLines.facts].filter(Boolean).join(' · ') : g.info}</p>
         {p && <p class="bp-stat">{statLine(p)}</p>}
         {m && <p class="bp-stat">{movieStat(m)}</p>}

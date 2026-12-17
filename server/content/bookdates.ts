@@ -30,7 +30,7 @@ export function fillDetails(db: DB, undated: readonly ListedBook[], wait: (ms: n
     try {
       for (const b of todo.slice(0, BATCH)) {
         if (needsDetails(db, b) && !(await backgroundDoubanTurn(wait))) break;
-        const r = await detailsFor(db, { isbn: b.isbn, title: b.title });
+        const r = await detailsFor(db, { isbn: b.isbn, title: b.title, authors: b.authors });
         if (r.date) found++;
         if (r.fetched) asked++;
       }

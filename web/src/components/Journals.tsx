@@ -330,7 +330,7 @@ function HitName({ name, hits }: { name: string; hits: readonly string[] }) {
   return <>{parts.map((p, i) => (i % 2 ? <mark key={i} class="hit">{p}</mark> : p))}</>;
 }
 
-// 想听: a button beside the row; kept on the server by the event's key.
+// 预约 (was 想听): a button beside the row; kept on the server by the event's key.
 function WantButton({ n }: { n: Notice }) {
   const [wanted, setWanted] = useState(!!n.wanted);
   useEffect(() => setWanted(!!n.wanted), [n.key, n.wanted]);
@@ -346,8 +346,8 @@ function WantButton({ n }: { n: Notice }) {
     }
   };
   return (
-    <button class={cx('notice-want', wanted && 'on')} aria-pressed={wanted} title={wanted ? '取消想听' : '想听：记下来，可在「想听」里单独查看'}
-      onClick={(e) => { e.stopPropagation(); void flip(); }}>{wanted ? '★ 想听' : '☆ 想听'}</button>
+    <button class={cx('notice-want', wanted && 'on')} aria-pressed={wanted} title={wanted ? '取消预约' : '预约：记下来，在「预约」里看'}
+      onClick={(e) => { e.stopPropagation(); void flip(); }}>{wanted ? '★ 已预约' : '☆ 预约'}</button>
   );
 }
 
@@ -456,7 +456,7 @@ export function NoticesView() {
             {page && <span class="muted">{page.items.length} 项</span>}
             <span class="grow" />
             <button class={cx('btn small', wanted && 'primary')} aria-pressed={wanted} onClick={() => setWantedOnly(!wanted)}
-              title="标了想听、还没过去的">想听{page && !wanted && (page.wanted ?? 0) > 0 ? ` ${page.wanted}` : ''}</button>
+              title="预约了、还没过去的">预约{page && !wanted && (page.wanted ?? 0) > 0 ? ` ${page.wanted}` : ''}</button>
             <button class={cx('btn small', editing && 'primary')} aria-pressed={editing} onClick={() => setEditing(!editing)}
               title="名称、简介、主讲或主办里有这些词的，名称会高亮">关注词{words.length ? ` ${words.length}` : ''}</button>
             <button class={cx('btn small', online && !again && 'primary')} aria-pressed={online && !again} onClick={() => { setOnline(!online || again); setAgain(false); }}
@@ -473,7 +473,7 @@ export function NoticesView() {
             </form>
           )}
           <Chips list={page?.kinds ?? []} value={kind} onPick={setKind} label="按类别" note={reading} />
-          {page?.items.length === 0 && <p class="muted empty">{page.reading ? '正在从推文里找会议、征稿和讲座…' : wanted ? '还没有标想听的。点每一项右边的 ☆ 想听。' : again ? '还没有找到录像或纪要的。' : online ? '没有还没开始、能线上看的。' : '没有尚未到期的学术动态。'}</p>}
+          {page?.items.length === 0 && <p class="muted empty">{page.reading ? '正在从推文里找会议、征稿和讲座…' : wanted ? '还没有预约。点每一项右边的 ☆ 预约。' : again ? '还没有找到录像或纪要的。' : online ? '没有还没开始、能线上看的。' : '没有尚未到期的学术动态。'}</p>}
           {page?.items.length === 0 && !page.reading && <NeedsAi what="会议、征稿和讲座是 AI 从推文里读出来的，" />}
           {noticeSections(page?.items ?? []).map((sec) => (
             <section key={sec.key} class="notice-group">
@@ -481,6 +481,11 @@ export function NoticesView() {
               <ol class="notices">{sec.items.map((n) => <NoticeRow key={`${n.post.id}:${n.name}`} n={n} />)}</ol>
             </section>
           ))}
+          {!!page?.offField && !wanted && (
+            <p class="muted small notice-offfield" title="只出自按领域筛折叠的推文、名称里又没有关注词的；在 设置 › 抓取 › 关注领域 调整">
+              另有 {page.offField} 项不在你的领域，没有列出。
+            </p>
+          )}
         </div>
       </div>
     </section>
